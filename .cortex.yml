@@ -1,0 +1,5 @@
+# Cortex — per-project config. The MCP server reads CORTEX_* env (see .mcp.json);
+# this file documents intent and is the future home of richer settings.
+project: cortex
+server: http://localhost:8742
+# CORTEX_TOKEN is read from the environment, never committed here.

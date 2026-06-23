@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "cortex": {
+      "command": "node",
+      "args": ["mcp/dist/index.js"],
+      "env": {
+        "CORTEX_SERVER": "http://127.0.0.1:8742",
+        "CORTEX_TOKEN": "dev-token",
+        "CORTEX_PROJECT": "cortex"
+      }
+    }
+  }
+}

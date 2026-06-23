@@ -1,0 +1,12 @@
+# Node / MCP
+mcp/node_modules/
+mcp/dist/
+
+# Go
+core/server
+core/cortex-core
+*.test
+
+# local env
+.env
+*.local
