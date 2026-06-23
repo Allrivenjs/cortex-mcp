@@ -55,6 +55,24 @@ cd mcp  && npm install && npm run build
 ```
 </details>
 
+## Production
+
+One command brings up the **full stack including the Core in Docker** (built from
+`core/Dockerfile` as a static binary). The Core talks to Postgres/Redis/Ollama by
+service name; a real token is required.
+
+```bash
+make prod CORTEX_TOKEN=<your-secret>      # build images, recreate containers, wait healthy
+make prod-ps                              # status
+make prod-logs                            # tail Core logs
+make prod-down                            # stop (data volumes preserved)
+```
+
+`make prod` recreates containers with fresh images but **preserves data volumes**
+(it never wipes the project memory). It refuses to start with the default
+`dev-token`. The dev-only Core runs on the host (`make dev`); the `core` service
+is gated behind the compose `prod` profile so it never starts in dev.
+
 ### Transports
 
 - **stdio** (default): `node mcp/dist/index.js` — spawned per-agent by Claude Code.

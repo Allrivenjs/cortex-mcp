@@ -14,7 +14,7 @@ CORE_ENV = CORTEX_DSN="$(CORTEX_DSN)" CORTEX_REDIS="$(CORTEX_REDIS)" \
 
 .DEFAULT_GOAL := help
 .PHONY: help up down reset ps logs build core-build cli-build mcp-build \
-        core mcp-http dev test smoke fmt clean
+        core mcp-http dev test smoke fmt clean prod prod-down prod-logs prod-ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -59,6 +59,24 @@ mcp-http: ## Run the MCP server over Streamable HTTP (:9000)
 dev: up ## One command: bring the stack up, then run the Core (Ctrl-C to stop)
 	@echo "stack healthy — starting Core on $(CORTEX_ADDR)"
 	@$(MAKE) core
+
+## ---- prod -----------------------------------------------------------------
+prod: ## Clean production bring-up: fresh images + recreated containers, full stack incl. Core in Docker (requires CORTEX_TOKEN). Preserves data volumes.
+	@test "$(CORTEX_TOKEN)" != "dev-token" || { echo "refusing to use the default token in prod — set CORTEX_TOKEN=<secret>"; exit 1; }
+	docker compose --profile prod down --remove-orphans
+	CORTEX_TOKEN="$(CORTEX_TOKEN)" docker compose --profile prod up -d --build --force-recreate --wait
+	@echo "cortex up — Core on :8742 (token: hidden). Data volumes preserved; first run pulls the model."
+
+# down/logs/ps never use the token, but compose interpolates it regardless —
+# pass a placeholder so these work without exporting the real secret.
+prod-down: ## Stop the prod stack (keep data)
+	CORTEX_TOKEN=- docker compose --profile prod down
+
+prod-logs: ## Tail the Core container logs
+	CORTEX_TOKEN=- docker compose --profile prod logs -f core
+
+prod-ps: ## Show prod stack status
+	CORTEX_TOKEN=- docker compose --profile prod ps
 
 ## ---- verify ---------------------------------------------------------------
 test: ## Go vet + tests (integration uses CORTEX_TEST_DSN) + MCP typecheck

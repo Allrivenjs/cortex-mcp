@@ -54,6 +54,36 @@ services:
     entrypoint: ["ollama", "pull", "nomic-embed-text"]
     restart: "no"
 
+  # Cortex Core — only started under the `prod` profile (in dev you run it on the
+  # host via `make dev`). Talks to the other services by name, listens on all
+  # interfaces inside the container.
+  core:
+    build: ./core
+    image: cortex-core:latest
+    container_name: cortex-core
+    profiles: ["prod"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    environment:
+      CORTEX_ADDR: "0.0.0.0:8742"
+      CORTEX_DSN: "postgres://cortex:cortex@postgres:5432/cortex?sslmode=disable"
+      CORTEX_REDIS: "redis://redis:6379"
+      CORTEX_OLLAMA: "http://ollama:11434"
+      CORTEX_TOKEN: "${CORTEX_TOKEN:?set CORTEX_TOKEN for prod}"
+    ports:
+      - "8742:8742"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8742/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
 volumes:
   cortex-pgdata:
   cortex-ollama:
