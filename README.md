@@ -23,23 +23,37 @@ the Core upserts by `(repository_id, sha)` and regenerates the FTS vector.
 
 ## Quickstart
 
+Everything is wired through the `Makefile` (`make` lists all targets):
+
 ```bash
-# 1. Postgres + Redis
-docker compose up -d
-
-# 2. Core (Go) — applies the embedded schema on startup
-cd core && go run ./cmd/server            # listens on 127.0.0.1:8742
-# Optional multi-agent notifications:
-#   CORTEX_REDIS=redis://127.0.0.1:6380 go run ./cmd/server
-
-# 3. MCP server (Node)
-cd mcp && npm install && npm run build
-
-# 4. Wire a repo (writes .cortex.yml, merges .mcp.json without clobbering other servers)
-go run ./core/cmd/cortex init --project myproj --token <token>
-#    or by hand: .mcp.json wires `node mcp/dist/index.js` with
-#    CORTEX_SERVER, CORTEX_TOKEN, CORTEX_PROJECT
+make up      # Postgres + Redis + Ollama (pulls the embed model on first run)
+make build   # Core + CLI -> bin/, and the MCP server -> mcp/dist
+make dev     # up + run the Core in the foreground on 127.0.0.1:8742
 ```
+
+`make dev` is the one-liner for local work: it brings the stack up and runs the
+Core with Redis + embeddings enabled. In another terminal:
+
+```bash
+make smoke   # end-to-end MCP cycle against the running Core
+make test    # go vet + integration tests + MCP typecheck
+```
+
+Wire another repo into Cortex with the CLI:
+
+```bash
+./bin/cortex init --project myproj --token <token>
+# writes .cortex.yml and merges .mcp.json without clobbering other MCP servers
+```
+
+<details><summary>Manual equivalent (no make)</summary>
+
+```bash
+docker compose up -d
+cd core && CORTEX_REDIS=redis://127.0.0.1:6380 CORTEX_OLLAMA=http://127.0.0.1:11434 go run ./cmd/server
+cd mcp  && npm install && npm run build
+```
+</details>
 
 ### Transports
 

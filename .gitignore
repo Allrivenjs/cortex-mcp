@@ -7,6 +7,9 @@ core/server
 core/cortex-core
 *.test
 
+# build output
+bin/
+
 # local env
 .env
 *.local
