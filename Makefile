@@ -8,9 +8,10 @@ CORTEX_TOKEN   ?= dev-token
 CORTEX_ADDR    ?= 127.0.0.1:8742
 CORTEX_TEST_DSN ?= $(CORTEX_DSN)
 
+# CORTEX_DEV=1 makes the Core seed a dev org + token on startup (DB-backed auth).
 CORE_ENV = CORTEX_DSN="$(CORTEX_DSN)" CORTEX_REDIS="$(CORTEX_REDIS)" \
            CORTEX_OLLAMA="$(CORTEX_OLLAMA)" CORTEX_TOKEN="$(CORTEX_TOKEN)" \
-           CORTEX_ADDR="$(CORTEX_ADDR)"
+           CORTEX_ADDR="$(CORTEX_ADDR)" CORTEX_DEV=1
 
 .DEFAULT_GOAL := help
 .PHONY: help up down reset ps logs build core-build cli-build mcp-build \
@@ -21,20 +22,24 @@ help: ## Show this help
 	  | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
 ## ---- infra ----------------------------------------------------------------
+# Compose interpolates the prod-only `core` service env even for dev commands,
+# so pass a placeholder token; the core service stays off without --profile prod.
+DC = CORTEX_TOKEN=- docker compose
+
 up: ## Start Postgres + Redis + Ollama (pulls model on first run), wait healthy
-	docker compose up -d --wait
+	$(DC) up -d --wait
 
 down: ## Stop containers (keep data)
-	docker compose down
+	$(DC) down
 
 reset: ## Stop containers AND wipe volumes (DB + model cache)
-	docker compose down -v
+	$(DC) down -v
 
 ps: ## Show container status
-	docker compose ps
+	$(DC) ps
 
 logs: ## Tail container logs
-	docker compose logs -f
+	$(DC) logs -f
 
 ## ---- build ----------------------------------------------------------------
 build: core-build cli-build mcp-build ## Build everything (Core, CLI, MCP)

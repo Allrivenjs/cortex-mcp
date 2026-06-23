@@ -3,6 +3,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strconv"
 	"strings"
@@ -17,13 +18,23 @@ import (
 // Server holds dependencies for the HTTP handlers.
 type Server struct {
 	store    *store.Store
-	token    string
 	pub      events.Publisher
 	embedder embed.Embedder
 }
 
-func New(st *store.Store, token string, pub events.Publisher, emb embed.Embedder) *Server {
-	return &Server{store: st, token: token, pub: pub, embedder: emb}
+func New(st *store.Store, pub events.Publisher, emb embed.Embedder) *Server {
+	return &Server{store: st, pub: pub, embedder: emb}
+}
+
+// Locals keys for the authenticated principal.
+const (
+	localOrgID = "orgID"
+	localRole  = "role"
+)
+
+func orgID(c fiber.Ctx) string {
+	v, _ := c.Locals(localOrgID).(string)
+	return v
 }
 
 // embedLiteral returns the pgvector literal for text, or "" if embeddings are
@@ -45,25 +56,49 @@ func (s *Server) Routes(app *fiber.App) {
 	app.Get("/health", s.health)
 
 	api := app.Group("/api/v1", s.bearer)
-	api.Post("/commits", s.registerCommit)
+	// Reads require the `read` role; writes require `write`.
 	api.Get("/commits/recent", s.recentChanges)
 	api.Get("/search", s.search)
-	api.Post("/knowledge", s.addKnowledge)
 	api.Get("/context", s.projectContext)
 	api.Get("/patterns", s.patterns)
 	api.Get("/features/check", s.checkFeature)
-	api.Post("/features", s.upsertFeature)
-	api.Post("/decisions", s.addDecision)
+
+	api.Post("/commits", s.requireRole(store.RoleWrite), s.registerCommit)
+	api.Post("/knowledge", s.requireRole(store.RoleWrite), s.addKnowledge)
+	api.Post("/features", s.requireRole(store.RoleWrite), s.upsertFeature)
+	api.Post("/decisions", s.requireRole(store.RoleWrite), s.addDecision)
 }
 
-// bearer rejects requests without a matching Authorization: Bearer <token>.
+// bearer authenticates the request against the api_keys table and stores the
+// resolved org + role in Locals. Unknown/revoked tokens get 401.
 func (s *Server) bearer(c fiber.Ctx) error {
 	const prefix = "Bearer "
 	auth := c.Get("Authorization")
-	if len(auth) <= len(prefix) || auth[:len(prefix)] != prefix || auth[len(prefix):] != s.token {
+	if len(auth) <= len(prefix) || !strings.HasPrefix(auth, prefix) {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
+	p, err := s.store.LookupToken(c.Context(), auth[len(prefix):])
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		}
+		log.Printf("auth lookup: %v", err)
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "auth unavailable"})
+	}
+	c.Locals(localOrgID, p.OrgID)
+	c.Locals(localRole, p.Role)
 	return c.Next()
+}
+
+// requireRole gates a route on a minimum role (read < write < admin).
+func (s *Server) requireRole(min string) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		role, _ := c.Locals(localRole).(string)
+		if !store.RoleAtLeast(role, min) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "insufficient role"})
+		}
+		return c.Next()
+	}
 }
 
 func (s *Server) health(c fiber.Ctx) error {
@@ -81,7 +116,7 @@ func (s *Server) registerCommit(c fiber.Ctx) error {
 	if cm.Project == "" || cm.Repo == "" || cm.SHA == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project, repo and sha are required"})
 	}
-	id, err := s.store.RegisterChange(c.Context(), cm)
+	id, err := s.store.RegisterChange(c.Context(), orgID(c), cm)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -113,11 +148,11 @@ func (s *Server) search(c fiber.Ctx) error {
 	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
 	qvec := s.embedLiteral(c.Context(), q)
-	commits, err := s.store.Search(c.Context(), project, q, qvec, limit)
+	commits, err := s.store.Search(c.Context(), orgID(c), project, q, qvec, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
-	knowledge, err := s.store.SearchKnowledge(c.Context(), project, q, qvec, limit)
+	knowledge, err := s.store.SearchKnowledge(c.Context(), orgID(c), project, q, qvec, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -133,7 +168,7 @@ func (s *Server) addKnowledge(c fiber.Ctx) error {
 	if k.Project == "" || k.Title == "" || k.Content == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project, title and content are required"})
 	}
-	id, err := s.store.AddKnowledge(c.Context(), k)
+	id, err := s.store.AddKnowledge(c.Context(), orgID(c), k)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -147,7 +182,7 @@ func (s *Server) recentChanges(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project is required"})
 	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
-	out, err := s.store.RecentChanges(c.Context(), project, c.Query("branch"), c.Query("path"), limit)
+	out, err := s.store.RecentChanges(c.Context(), orgID(c), project, c.Query("branch"), c.Query("path"), limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -160,7 +195,7 @@ func (s *Server) projectContext(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project is required"})
 	}
 	limit, _ := strconv.Atoi(c.Query("recent_limit"))
-	out, err := s.store.Context(c.Context(), project, limit)
+	out, err := s.store.Context(c.Context(), orgID(c), project, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -172,7 +207,7 @@ func (s *Server) patterns(c fiber.Ctx) error {
 	if project == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project is required"})
 	}
-	out, err := s.store.Patterns(c.Context(), project)
+	out, err := s.store.Patterns(c.Context(), orgID(c), project)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -185,7 +220,7 @@ func (s *Server) checkFeature(c fiber.Ctx) error {
 	if project == "" || q == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project and q are required"})
 	}
-	out, err := s.store.CheckFeature(c.Context(), project, q)
+	out, err := s.store.CheckFeature(c.Context(), orgID(c), project, q)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -200,11 +235,26 @@ func (s *Server) upsertFeature(c fiber.Ctx) error {
 	if f.Project == "" || f.Name == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project and name are required"})
 	}
-	id, err := s.store.UpsertFeature(c.Context(), f)
+	id, err := s.store.UpsertFeature(c.Context(), orgID(c), f)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "name": f.Name})
+}
+
+func (s *Server) addDecision(c fiber.Ctx) error {
+	var d store.Decision
+	if err := c.Bind().Body(&d); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	if d.Project == "" || d.Title == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project and title are required"})
+	}
+	id, err := s.store.AddDecision(c.Context(), orgID(c), d)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "title": d.Title})
 }
 
 // embedCommit / embedKnowledge run in their own goroutine after a write. They
@@ -229,19 +279,4 @@ func (s *Server) embedKnowledge(id, text string) {
 	if err := s.store.UpdateKnowledgeEmbedding(context.Background(), id, vec); err != nil {
 		log.Printf("embed knowledge %s: %v", id, err)
 	}
-}
-
-func (s *Server) addDecision(c fiber.Ctx) error {
-	var d store.Decision
-	if err := c.Bind().Body(&d); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
-	}
-	if d.Project == "" || d.Title == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project and title are required"})
-	}
-	id, err := s.store.AddDecision(c.Context(), d)
-	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "title": d.Title})
 }

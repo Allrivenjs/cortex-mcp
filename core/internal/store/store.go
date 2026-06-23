@@ -100,9 +100,10 @@ type SearchHit struct {
 	Rank         float32  `json:"rank"`
 }
 
-// RegisterChange upserts project, repository and commit in one transaction.
-// Returns the commit id. Upsert key for commits is (repository_id, sha).
-func (s *Store) RegisterChange(ctx context.Context, c Commit) (string, error) {
+// RegisterChange upserts project, repository and commit in one transaction,
+// scoped to orgID. Returns the commit id. Upsert key for commits is
+// (repository_id, sha); the project is keyed by (org_id, name).
+func (s *Store) RegisterChange(ctx context.Context, orgID string, c Commit) (string, error) {
 	// Normalize nil slices to empty: array columns are NOT NULL, and an
 	// omitted JSON field would otherwise send NULL on UPSERT.
 	if c.FilesChanged == nil {
@@ -123,9 +124,9 @@ func (s *Store) RegisterChange(ctx context.Context, c Commit) (string, error) {
 
 	var projectID string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO projects (name) VALUES ($1)
-		ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-		RETURNING id`, c.Project).Scan(&projectID)
+		INSERT INTO projects (org_id, name) VALUES ($1, $2)
+		ON CONFLICT (org_id, name) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id`, orgID, c.Project).Scan(&projectID)
 	if err != nil {
 		return "", fmt.Errorf("upsert project: %w", err)
 	}
@@ -190,7 +191,7 @@ func (s *Store) RegisterChange(ctx context.Context, c Commit) (string, error) {
 // Reciprocal Rank Fusion (k=60). When queryVec is empty (no embedder) it falls
 // back to FTS only. The returned Rank is the RRF score in hybrid mode and the
 // ts_rank in FTS mode.
-func (s *Store) Search(ctx context.Context, project, query, queryVec string, limit int) ([]SearchHit, error) {
+func (s *Store) Search(ctx context.Context, orgID, project, query, queryVec string, limit int) ([]SearchHit, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 10
 	}
@@ -202,11 +203,11 @@ func (s *Store) Search(ctx context.Context, project, query, queryVec string, lim
 		FROM commits c
 		JOIN repositories r ON r.id = c.repository_id
 		JOIN projects p     ON p.id = r.project_id
-		WHERE p.name = $1
+		WHERE p.name = $1 AND p.org_id = $4
 		  AND c.search_vector @@ plainto_tsquery('english', $2)
 		ORDER BY rank DESC, c.committed_at DESC NULLS LAST
 		LIMIT $3`
-	args := []any{project, query, limit}
+	args := []any{project, query, limit, orgID}
 
 	if queryVec != "" {
 		sql = `
@@ -216,7 +217,7 @@ func (s *Store) Search(ctx context.Context, project, query, queryVec string, lim
 			FROM commits c
 			JOIN repositories r ON r.id = c.repository_id
 			JOIN projects p     ON p.id = r.project_id
-			WHERE p.name = $1 AND c.search_vector @@ plainto_tsquery('english', $2)
+			WHERE p.name = $1 AND p.org_id = $5 AND c.search_vector @@ plainto_tsquery('english', $2)
 			LIMIT 50
 		),
 		vec AS (
@@ -224,7 +225,7 @@ func (s *Store) Search(ctx context.Context, project, query, queryVec string, lim
 			FROM commits c
 			JOIN repositories r ON r.id = c.repository_id
 			JOIN projects p     ON p.id = r.project_id
-			WHERE p.name = $1 AND c.embedding IS NOT NULL
+			WHERE p.name = $1 AND p.org_id = $5 AND c.embedding IS NOT NULL
 			ORDER BY c.embedding <=> $3::vector
 			LIMIT 50
 		),
@@ -239,7 +240,7 @@ func (s *Store) Search(ctx context.Context, project, query, queryVec string, lim
 		FROM fused f JOIN commits c ON c.id = f.id
 		ORDER BY f.score DESC
 		LIMIT $4`
-		args = []any{project, query, queryVec, limit}
+		args = []any{project, query, queryVec, limit, orgID}
 	}
 
 	rows, err := s.pool.Query(ctx, sql, args...)
@@ -262,10 +263,12 @@ func (s *Store) Search(ctx context.Context, project, query, queryVec string, lim
 
 // --- project id helpers ---------------------------------------------------
 
-// lookupProjectID returns (id, found, err) without creating anything.
-func (s *Store) lookupProjectID(ctx context.Context, name string) (string, bool, error) {
+// lookupProjectID returns (id, found, err) for a project within an org, without
+// creating anything.
+func (s *Store) lookupProjectID(ctx context.Context, orgID, name string) (string, bool, error) {
 	var id string
-	err := s.pool.QueryRow(ctx, `SELECT id FROM projects WHERE name = $1`, name).Scan(&id)
+	err := s.pool.QueryRow(ctx,
+		`SELECT id FROM projects WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -275,13 +278,13 @@ func (s *Store) lookupProjectID(ctx context.Context, name string) (string, bool,
 	return id, true, nil
 }
 
-// ensureProjectID upserts the project by name and returns its id.
-func (s *Store) ensureProjectID(ctx context.Context, name string) (string, error) {
+// ensureProjectID upserts the project by (org_id, name) and returns its id.
+func (s *Store) ensureProjectID(ctx context.Context, orgID, name string) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO projects (name) VALUES ($1)
-		ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-		RETURNING id`, name).Scan(&id)
+		INSERT INTO projects (org_id, name) VALUES ($1, $2)
+		ON CONFLICT (org_id, name) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id`, orgID, name).Scan(&id)
 	return id, err
 }
 
@@ -301,7 +304,7 @@ type RecentChange struct {
 
 // RecentChanges lists the latest commits in a project, optionally filtered by
 // branch and/or a path substring.
-func (s *Store) RecentChanges(ctx context.Context, project, branch, path string, limit int) ([]RecentChange, error) {
+func (s *Store) RecentChanges(ctx context.Context, orgID, project, branch, path string, limit int) ([]RecentChange, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
@@ -311,12 +314,12 @@ func (s *Store) RecentChanges(ctx context.Context, project, branch, path string,
 		FROM commits c
 		JOIN repositories r ON r.id = c.repository_id
 		JOIN projects p     ON p.id = r.project_id
-		WHERE p.name = $1
+		WHERE p.name = $1 AND p.org_id = $5
 		  AND ($2 = '' OR c.branch = $2)
 		  AND ($3 = '' OR EXISTS (
 		        SELECT 1 FROM unnest(c.files_changed) f WHERE f ILIKE '%'||$3||'%'))
 		ORDER BY c.committed_at DESC NULLS LAST, c.created_at DESC
-		LIMIT $4`, project, branch, path, limit)
+		LIMIT $4`, project, branch, path, limit, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -337,22 +340,22 @@ func (s *Store) RecentChanges(ctx context.Context, project, branch, path string,
 // --- patterns -------------------------------------------------------------
 
 // Patterns returns the distinct patterns in use across commits and features.
-func (s *Store) Patterns(ctx context.Context, project string) ([]string, error) {
+func (s *Store) Patterns(ctx context.Context, orgID, project string) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT pat FROM (
 			SELECT unnest(c.patterns) AS pat
 			FROM commits c
 			JOIN repositories r ON r.id = c.repository_id
 			JOIN projects p     ON p.id = r.project_id
-			WHERE p.name = $1
+			WHERE p.name = $1 AND p.org_id = $2
 			UNION
 			SELECT unnest(f.related_patterns) AS pat
 			FROM features f
 			JOIN projects p ON p.id = f.project_id
-			WHERE p.name = $1
+			WHERE p.name = $1 AND p.org_id = $2
 		) t
 		WHERE pat <> ''
-		ORDER BY pat`, project)
+		ORDER BY pat`, project, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -382,12 +385,13 @@ type Feature struct {
 	UpdatedAt       time.Time `json:"updated_at,omitempty"`
 }
 
-// UpsertFeature creates or updates a feature by (project, name) and returns id.
-func (s *Store) UpsertFeature(ctx context.Context, f Feature) (string, error) {
+// UpsertFeature creates or updates a feature by (project, name) within an org
+// and returns its id.
+func (s *Store) UpsertFeature(ctx context.Context, orgID string, f Feature) (string, error) {
 	if f.RelatedPatterns == nil {
 		f.RelatedPatterns = []string{}
 	}
-	projectID, err := s.ensureProjectID(ctx, f.Project)
+	projectID, err := s.ensureProjectID(ctx, orgID, f.Project)
 	if err != nil {
 		return "", err
 	}
@@ -433,10 +437,11 @@ type FeatureCheck struct {
 	Commits  []SearchHit `json:"commits"`
 }
 
-// CheckFeature looks for a feature/idea by fuzzy name and by commit FTS.
-func (s *Store) CheckFeature(ctx context.Context, project, q string) (FeatureCheck, error) {
+// CheckFeature looks for a feature/idea by fuzzy name and by commit FTS, scoped
+// to an org.
+func (s *Store) CheckFeature(ctx context.Context, orgID, project, q string) (FeatureCheck, error) {
 	res := FeatureCheck{Features: []Feature{}, Commits: []SearchHit{}}
-	projectID, found, err := s.lookupProjectID(ctx, project)
+	projectID, found, err := s.lookupProjectID(ctx, orgID, project)
 	if err != nil {
 		return res, err
 	}
@@ -475,7 +480,7 @@ func (s *Store) CheckFeature(ctx context.Context, project, q string) (FeatureChe
 		return res, err
 	}
 
-	commits, err := s.Search(ctx, project, q, "", 5)
+	commits, err := s.Search(ctx, orgID, project, q, "", 5)
 	if err != nil {
 		return res, err
 	}
@@ -511,8 +516,8 @@ type Decision struct {
 }
 
 // AddDecision records a new architecture decision and returns its id.
-func (s *Store) AddDecision(ctx context.Context, d Decision) (string, error) {
-	projectID, err := s.ensureProjectID(ctx, d.Project)
+func (s *Store) AddDecision(ctx context.Context, orgID string, d Decision) (string, error) {
+	projectID, err := s.ensureProjectID(ctx, orgID, d.Project)
 	if err != nil {
 		return "", err
 	}
@@ -570,14 +575,14 @@ type KnowledgeHit struct {
 }
 
 // AddKnowledge stores a knowledge entry and returns its id.
-func (s *Store) AddKnowledge(ctx context.Context, k Knowledge) (string, error) {
+func (s *Store) AddKnowledge(ctx context.Context, orgID string, k Knowledge) (string, error) {
 	if k.Tags == nil {
 		k.Tags = []string{}
 	}
 	if k.Source == "" {
 		k.Source = "agent"
 	}
-	projectID, err := s.ensureProjectID(ctx, k.Project)
+	projectID, err := s.ensureProjectID(ctx, orgID, k.Project)
 	if err != nil {
 		return "", err
 	}
@@ -591,7 +596,7 @@ func (s *Store) AddKnowledge(ctx context.Context, k Knowledge) (string, error) {
 
 // SearchKnowledge runs full-text (or hybrid, when queryVec is provided) search
 // over knowledge entries in a project. See Search for the RRF semantics.
-func (s *Store) SearchKnowledge(ctx context.Context, project, query, queryVec string, limit int) ([]KnowledgeHit, error) {
+func (s *Store) SearchKnowledge(ctx context.Context, orgID, project, query, queryVec string, limit int) ([]KnowledgeHit, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 10
 	}
@@ -601,11 +606,11 @@ func (s *Store) SearchKnowledge(ctx context.Context, project, query, queryVec st
 		       ts_rank(k.search_vector, plainto_tsquery('english', $2)) AS rank
 		FROM knowledge k
 		JOIN projects p ON p.id = k.project_id
-		WHERE p.name = $1
+		WHERE p.name = $1 AND p.org_id = $4
 		  AND k.search_vector @@ plainto_tsquery('english', $2)
 		ORDER BY rank DESC, k.created_at DESC
 		LIMIT $3`
-	args := []any{project, query, limit}
+	args := []any{project, query, limit, orgID}
 
 	if queryVec != "" {
 		sql = `
@@ -613,13 +618,13 @@ func (s *Store) SearchKnowledge(ctx context.Context, project, query, queryVec st
 			SELECT k.id, row_number() OVER (
 				ORDER BY ts_rank(k.search_vector, plainto_tsquery('english', $2)) DESC) AS rnk
 			FROM knowledge k JOIN projects p ON p.id = k.project_id
-			WHERE p.name = $1 AND k.search_vector @@ plainto_tsquery('english', $2)
+			WHERE p.name = $1 AND p.org_id = $5 AND k.search_vector @@ plainto_tsquery('english', $2)
 			LIMIT 50
 		),
 		vec AS (
 			SELECT k.id, row_number() OVER (ORDER BY k.embedding <=> $3::vector) AS rnk
 			FROM knowledge k JOIN projects p ON p.id = k.project_id
-			WHERE p.name = $1 AND k.embedding IS NOT NULL
+			WHERE p.name = $1 AND p.org_id = $5 AND k.embedding IS NOT NULL
 			ORDER BY k.embedding <=> $3::vector
 			LIMIT 50
 		),
@@ -632,7 +637,7 @@ func (s *Store) SearchKnowledge(ctx context.Context, project, query, queryVec st
 		FROM fused f JOIN knowledge k ON k.id = f.id
 		ORDER BY f.score DESC
 		LIMIT $4`
-		args = []any{project, query, queryVec, limit}
+		args = []any{project, query, queryVec, limit, orgID}
 	}
 
 	rows, err := s.pool.Query(ctx, sql, args...)
@@ -664,8 +669,8 @@ type ProjectContext struct {
 	RecentCommits []RecentChange `json:"recent_commits"`
 }
 
-// Context assembles the project summary in one call.
-func (s *Store) Context(ctx context.Context, project string, recentLimit int) (ProjectContext, error) {
+// Context assembles the project summary in one call, scoped to an org.
+func (s *Store) Context(ctx context.Context, orgID, project string, recentLimit int) (ProjectContext, error) {
 	if recentLimit <= 0 || recentLimit > 50 {
 		recentLimit = 10
 	}
@@ -676,7 +681,7 @@ func (s *Store) Context(ctx context.Context, project string, recentLimit int) (P
 		Decisions:     []Decision{},
 		RecentCommits: []RecentChange{},
 	}
-	projectID, found, err := s.lookupProjectID(ctx, project)
+	projectID, found, err := s.lookupProjectID(ctx, orgID, project)
 	if err != nil {
 		return out, err
 	}
@@ -688,13 +693,13 @@ func (s *Store) Context(ctx context.Context, project string, recentLimit int) (P
 	if out.Features, err = s.listFeatures(ctx, projectID, 50); err != nil {
 		return out, err
 	}
-	if out.Patterns, err = s.Patterns(ctx, project); err != nil {
+	if out.Patterns, err = s.Patterns(ctx, orgID, project); err != nil {
 		return out, err
 	}
 	if out.Decisions, err = s.listDecisions(ctx, projectID, 10); err != nil {
 		return out, err
 	}
-	if out.RecentCommits, err = s.RecentChanges(ctx, project, "", "", recentLimit); err != nil {
+	if out.RecentCommits, err = s.RecentChanges(ctx, orgID, project, "", "", recentLimit); err != nil {
 		return out, err
 	}
 	return out, nil

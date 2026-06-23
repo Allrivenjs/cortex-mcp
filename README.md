@@ -55,6 +55,34 @@ cd mcp  && npm install && npm run build
 ```
 </details>
 
+## Multi-tenancy & tokens
+
+Cortex is multi-tenant: an **org** is the tenant boundary, owns its projects, and
+issues **tokens** with a role. One org never sees another's data — even with the
+same project name.
+
+- **Roles:** `read` (GET search/context/recent/patterns/check), `write` (+ the
+  POST endpoints), `admin` (everything; today used only from the CLI).
+- **Auth:** every API token is an `api_keys` row; the bearer is sha256-hashed and
+  looked up per request. Revoke a token and it's `401` immediately.
+- **Admin is a CLI** that talks straight to Postgres via `CORTEX_DSN` (no HTTP),
+  so bootstrap has no chicken-and-egg:
+
+```bash
+cortex admin org create acme
+cortex admin token create --org acme --role write --label ci-bot
+#   -> ctx_live_…   (shown ONCE — store it now)
+cortex admin token list  --org acme
+cortex admin token revoke <id-prefix>
+```
+
+Wire the issued token into an agent with `cortex init --token <ctx_live_…>` (it
+goes into `.mcp.json` as `CORTEX_TOKEN`). The token determines the org; the
+`project` field of each MCP tool is a name **within** that org.
+
+In **dev**, the Core seeds an org `cortex` + token `dev-token` on startup when
+`CORTEX_DEV=1` (set by `make dev`/`make core`), so local flows just work.
+
 ## Production
 
 One command brings up the **full stack including the Core in Docker** (built from
@@ -72,6 +100,11 @@ make prod-down                            # stop (data volumes preserved)
 (it never wipes the project memory). It refuses to start with the default
 `dev-token`. The dev-only Core runs on the host (`make dev`); the `core` service
 is gated behind the compose `prod` profile so it never starts in dev.
+
+`CORTEX_TOKEN` in prod is the bootstrap **admin** secret — there's no dev seed.
+Once up, mint real per-agent tokens with `cortex admin token create` (see
+[Multi-tenancy & tokens](#multi-tenancy--tokens)) rather than sharing the admin
+token.
 
 ### Transports
 

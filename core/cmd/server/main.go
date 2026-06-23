@@ -24,7 +24,6 @@ func env(key, def string) string {
 
 func main() {
 	dsn := env("CORTEX_DSN", "postgres://cortex:cortex@localhost:5433/cortex?sslmode=disable")
-	token := env("CORTEX_TOKEN", "dev-token")
 	addr := env("CORTEX_ADDR", "127.0.0.1:8742")
 
 	ctx := context.Background()
@@ -34,6 +33,26 @@ func main() {
 	}
 	defer st.Close()
 	log.Printf("cortex: schema ready, db connected")
+
+	// Dev convenience: seed a known org + token so local flows authenticate
+	// against the DB without manual bootstrap. Never enable in production.
+	if os.Getenv("CORTEX_DEV") != "" {
+		token := env("CORTEX_TOKEN", "dev-token")
+		if err := st.SeedDev(ctx, "cortex", token, store.RoleAdmin); err != nil {
+			log.Fatalf("seed-dev: %v", err)
+		}
+		log.Printf("cortex: dev mode — seeded org 'cortex' + token")
+	}
+
+	// Production bootstrap: if an admin token is provided, ensure an org 'default'
+	// + an admin api_key for it, so a fresh deploy has a working token without a
+	// separate CLI step. Idempotent. Use the CLI to mint per-agent tokens after.
+	if adminTok := os.Getenv("CORTEX_ADMIN_TOKEN"); adminTok != "" {
+		if err := st.EnsureToken(ctx, "default", adminTok, store.RoleAdmin, "bootstrap-admin"); err != nil {
+			log.Fatalf("admin bootstrap: %v", err)
+		}
+		log.Printf("cortex: bootstrapped admin token for org 'default'")
+	}
 
 	pub, err := events.New(os.Getenv("CORTEX_REDIS"))
 	if err != nil {
@@ -50,7 +69,7 @@ func main() {
 	}
 
 	app := fiber.New()
-	httpapi.New(st, token, pub, emb).Routes(app)
+	httpapi.New(st, pub, emb).Routes(app)
 
 	log.Printf("cortex: listening on %s", addr)
 	if err := app.Listen(addr); err != nil {

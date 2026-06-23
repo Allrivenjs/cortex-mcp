@@ -74,7 +74,8 @@ services:
       CORTEX_DSN: "postgres://cortex:cortex@postgres:5432/cortex?sslmode=disable"
       CORTEX_REDIS: "redis://redis:6379"
       CORTEX_OLLAMA: "http://ollama:11434"
-      CORTEX_TOKEN: "${CORTEX_TOKEN:?set CORTEX_TOKEN for prod}"
+      # The prod secret bootstraps an admin token (org 'default') on first start.
+      CORTEX_ADMIN_TOKEN: "${CORTEX_TOKEN:?set CORTEX_TOKEN for prod}"
     ports:
       - "8742:8742"
     restart: unless-stopped
