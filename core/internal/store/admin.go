@@ -106,6 +106,18 @@ func (s *Store) orgIDByName(ctx context.Context, name string) (string, error) {
 	return id, err
 }
 
+// OrgNameByID resolves an org id to its name (the admin HTTP API deals in
+// session-scoped org ids; the identity store methods deal in names to match
+// the CLI's ergonomics).
+func (s *Store) OrgNameByID(ctx context.Context, id string) (string, error) {
+	var name string
+	err := s.pool.QueryRow(ctx, `SELECT name FROM orgs WHERE id = $1`, id).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return name, err
+}
+
 // newToken generates a fresh plaintext token like "ctx_live_<43 url-safe chars>".
 func newToken() (string, error) {
 	b := make([]byte, 32)

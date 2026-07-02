@@ -14,8 +14,8 @@ CORE_ENV = CORTEX_DSN="$(CORTEX_DSN)" CORTEX_REDIS="$(CORTEX_REDIS)" \
            CORTEX_ADDR="$(CORTEX_ADDR)" CORTEX_DEV=1
 
 .DEFAULT_GOAL := help
-.PHONY: help up down reset ps logs build core-build cli-build mcp-build \
-        core mcp-http dev test smoke fmt clean prod prod-down prod-logs prod-ps
+.PHONY: help up down reset ps logs build core-build cli-build mcp-build dashboard-build \
+        core mcp-http dashboard dev test smoke fmt clean prod prod-down prod-logs prod-ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -42,7 +42,7 @@ logs: ## Tail container logs
 	$(DC) logs -f
 
 ## ---- build ----------------------------------------------------------------
-build: core-build cli-build mcp-build ## Build everything (Core, CLI, MCP)
+build: core-build cli-build mcp-build dashboard-build ## Build everything (Core, CLI, MCP, dashboard)
 
 core-build: ## Build the Go Core binary -> bin/cortex-core
 	cd core && go build -o ../bin/cortex-core ./cmd/server
@@ -53,6 +53,9 @@ cli-build: ## Build the CLI binary -> bin/cortex
 mcp-build: ## Install deps and compile the MCP server
 	cd mcp && npm install && npm run build
 
+dashboard-build: ## Install deps and build the Next.js dashboard
+	cd dashboard && npm install && npm run build
+
 ## ---- run ------------------------------------------------------------------
 core: ## Run the Go Core in the foreground (uses the env above)
 	cd core && $(CORE_ENV) go run ./cmd/server
@@ -60,6 +63,9 @@ core: ## Run the Go Core in the foreground (uses the env above)
 mcp-http: ## Run the MCP server over Streamable HTTP (:9000)
 	cd mcp && CORTEX_SERVER=http://$(CORTEX_ADDR) CORTEX_TOKEN=$(CORTEX_TOKEN) \
 	  CORTEX_PROJECT=cortex npm run start:http
+
+dashboard: ## Run the dashboard in dev mode on :3742 (Core must be running)
+	cd dashboard && CORTEX_CORE_URL=http://$(CORTEX_ADDR) npm run dev -- -p 3742
 
 dev: up ## One command: bring the stack up, then run the Core (Ctrl-C to stop)
 	@echo "stack healthy — starting Core on $(CORTEX_ADDR)"

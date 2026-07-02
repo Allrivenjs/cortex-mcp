@@ -1,0 +1,91 @@
+// Mirrors the JSON shapes returned by core/internal/httpapi/admin.go and
+// core/internal/store/*.go. Kept hand-written and minimal on purpose — the
+// Core is the source of truth, this is just enough typing for the UI.
+
+export interface Me {
+  user_id: string;
+  org_id: string;
+  role: string;
+  email: string;
+  org: string;
+}
+
+export interface User {
+  id: string;
+  org_id: string;
+  org?: string;
+  email: string;
+  name: string;
+  role: string;
+  created_at: string;
+  disabled: boolean;
+}
+
+export interface Team {
+  id: string;
+  org_id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface TeamMember {
+  email: string;
+  name: string;
+  role: string;
+}
+
+export interface APIKey {
+  id: string;
+  org: string;
+  team?: string;
+  label: string;
+  role: string;
+  created_at: string;
+  last_used_at?: string;
+  revoked_at?: string;
+}
+
+export interface ProjectSummary {
+  name: string;
+  commit_count: number;
+  last_activity: string | null;
+}
+
+export interface Feature {
+  id?: string;
+  name: string;
+  status: string;
+  description: string;
+  related_patterns: string[];
+  updated_at?: string;
+}
+
+export interface Decision {
+  id?: string;
+  title: string;
+  status: string;
+  context: string;
+  decision: string;
+  consequences: string;
+  created_at?: string;
+}
+
+export interface RecentChange {
+  id: string;
+  sha: string;
+  branch: string;
+  what: string;
+  status: string;
+  diff_stat: string;
+  files_changed: string[];
+  committed_at: string | null;
+}
+
+export interface ProjectContext {
+  project: string;
+  exists: boolean;
+  features: Feature[];
+  patterns: string[];
+  decisions: Decision[];
+  recent_commits: RecentChange[];
+}

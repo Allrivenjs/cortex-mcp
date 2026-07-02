@@ -704,3 +704,38 @@ func (s *Store) Context(ctx context.Context, orgID, project string, recentLimit 
 	}
 	return out, nil
 }
+
+// --- project listing (dashboard) -------------------------------------------
+
+// ProjectSummary is one row of the dashboard's project list: enough to sort by
+// activity without pulling every commit.
+type ProjectSummary struct {
+	Name         string     `json:"name"`
+	CommitCount  int        `json:"commit_count"`
+	LastActivity *time.Time `json:"last_activity"`
+}
+
+// ListProjects lists every project in an org, most recently active first.
+func (s *Store) ListProjects(ctx context.Context, orgID string) ([]ProjectSummary, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.name, COUNT(c.id), MAX(c.committed_at)
+		FROM projects p
+		LEFT JOIN repositories r ON r.project_id = p.id
+		LEFT JOIN commits c ON c.repository_id = r.id
+		WHERE p.org_id = $1
+		GROUP BY p.name
+		ORDER BY MAX(c.committed_at) DESC NULLS LAST, p.name`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProjectSummary{}
+	for rows.Next() {
+		var p ProjectSummary
+		if err := rows.Scan(&p.Name, &p.CommitCount, &p.LastActivity); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

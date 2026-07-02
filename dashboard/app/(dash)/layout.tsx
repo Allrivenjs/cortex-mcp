@@ -1,0 +1,49 @@
+import { redirect } from "next/navigation";
+import { coreFetch, ApiError } from "@/lib/api";
+import type { Me } from "@/lib/types";
+import { logout } from "@/lib/session";
+
+const LINKS = [
+  { href: "/home", label: "Home" },
+  { href: "/projects", label: "Projects" },
+  { href: "/teams", label: "Teams" },
+  { href: "/tokens", label: "Tokens" },
+  { href: "/users", label: "Users" },
+];
+
+export default async function DashLayout({ children }: { children: React.ReactNode }) {
+  let me: Me;
+  try {
+    me = await coreFetch<Me>("/admin/api/me");
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) redirect("/login");
+    throw e;
+  }
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="brand">Cortex</div>
+        {LINKS.map((l) => (
+          <a key={l.href} className="navlink" href={l.href}>{l.label}</a>
+        ))}
+      </aside>
+      <main className="main">
+        <div className="topbar">
+          <span>
+            <strong>{me.org}</strong> <span className="muted">· {me.role}</span>
+          </span>
+          <span>
+            {me.email}{" "}
+            <form action={logout} style={{ display: "inline" }}>
+              <button type="submit" className="secondary" style={{ marginLeft: 10, padding: "4px 10px" }}>
+                Sign out
+              </button>
+            </form>
+          </span>
+        </div>
+        {children}
+      </main>
+    </div>
+  );
+}

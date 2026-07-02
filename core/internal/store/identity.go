@@ -42,6 +42,7 @@ type Session struct {
 	UserID string
 	OrgID  string
 	Role   string
+	Email  string
 }
 
 // Team groups users within an org and can be granted write access to projects.
@@ -161,11 +162,11 @@ func (s *Store) Login(ctx context.Context, email, password string) (string, User
 func (s *Store) ValidateSession(ctx context.Context, plain string) (Session, error) {
 	var sess Session
 	err := s.pool.QueryRow(ctx, `
-		SELECT u.id, u.org_id, u.role
+		SELECT u.id, u.org_id, u.role, u.email
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`,
 		hashSessionToken(plain),
-	).Scan(&sess.UserID, &sess.OrgID, &sess.Role)
+	).Scan(&sess.UserID, &sess.OrgID, &sess.Role, &sess.Email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sess, ErrNotFound
 	}
@@ -334,4 +335,58 @@ func (s *Store) TeamCanWrite(ctx context.Context, orgID, teamID, projectName str
 			WHERE g.team_id = $1 AND p.org_id = $2 AND p.name = $3
 		)`, teamID, orgID, projectName).Scan(&exists)
 	return exists, err
+}
+
+// ListTeamGrants lists the project names a team currently has write access to.
+func (s *Store) ListTeamGrants(ctx context.Context, orgName, teamName string) ([]string, error) {
+	teamID, err := s.teamIDByName(ctx, orgName, teamName)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.name FROM project_grants g JOIN projects p ON p.id = g.project_id
+		WHERE g.team_id = $1 ORDER BY p.name`, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+// DisableUser marks a user account disabled: it can no longer log in and every
+// existing session for it is revoked immediately.
+func (s *Store) DisableUser(ctx context.Context, userID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE users SET disabled_at = now() WHERE id = $1`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// UserIDByEmail resolves an email to a user id within an org (dashboard admin
+// convenience — CLI/HTTP identify users by email, not raw UUID).
+func (s *Store) UserIDByEmail(ctx context.Context, orgName, email string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id
+		WHERE o.name = $1 AND u.email = $2`, orgName, email).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
 }

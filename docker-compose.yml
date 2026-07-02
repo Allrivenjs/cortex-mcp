@@ -85,6 +85,23 @@ services:
       timeout: 3s
       retries: 5
 
+  # Admin dashboard (Next.js). BFF over the Core's /admin/api — browsers only
+  # ever talk to this service, never to the Core directly.
+  dashboard:
+    build: ./dashboard
+    image: cortex-dashboard:latest
+    container_name: cortex-dashboard
+    profiles: ["prod"]
+    depends_on:
+      core:
+        condition: service_healthy
+    environment:
+      CORTEX_CORE_URL: "http://core:8742"
+      NODE_ENV: production
+    ports:
+      - "3742:3742"
+    restart: unless-stopped
+
 volumes:
   cortex-pgdata:
   cortex-ollama:

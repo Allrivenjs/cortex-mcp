@@ -69,7 +69,9 @@ func main() {
 	}
 
 	app := fiber.New()
-	httpapi.New(st, pub, emb).Routes(app)
+	srv := httpapi.New(st, pub, emb)
+	srv.Routes(app)
+	srv.AdminRoutes(app)
 
 	log.Printf("cortex: listening on %s", addr)
 	if err := app.Listen(addr); err != nil {

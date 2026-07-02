@@ -2,6 +2,11 @@
 mcp/node_modules/
 mcp/dist/
 
+# Node / dashboard (Next.js)
+dashboard/node_modules/
+dashboard/.next/
+dashboard/next-env.d.ts
+
 # Go
 core/server
 core/cortex-core
