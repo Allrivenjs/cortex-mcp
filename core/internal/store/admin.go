@@ -49,6 +49,7 @@ type Org struct {
 type APIKey struct {
 	ID         string     `json:"id"`
 	Org        string     `json:"org"`
+	Team       string     `json:"team,omitempty"`
 	Label      string     `json:"label"`
 	Role       string     `json:"role"`
 	CreatedAt  time.Time  `json:"created_at"`
@@ -57,9 +58,12 @@ type APIKey struct {
 }
 
 // Principal is the identity resolved from a bearer token by the auth middleware.
+// TeamID is empty for org-wide tokens; when set, writes are limited to
+// projects the team has been granted (see Store.TeamCanWrite).
 type Principal struct {
-	OrgID string
-	Role  string
+	OrgID  string
+	Role   string
+	TeamID string
 }
 
 // ErrNotFound is returned by admin lookups when nothing matches.
@@ -112,8 +116,10 @@ func newToken() (string, error) {
 }
 
 // CreateToken mints a token for an org with a role, stores its hash, and returns
-// the PLAINTEXT once. The plaintext cannot be recovered later.
-func (s *Store) CreateToken(ctx context.Context, orgName, role, label string) (string, error) {
+// the PLAINTEXT once. The plaintext cannot be recovered later. teamName may be
+// empty for an org-wide token, or name a team to scope write access to that
+// team's granted projects.
+func (s *Store) CreateToken(ctx context.Context, orgName, teamName, role, label string) (string, error) {
 	if !ValidRole(role) {
 		return "", fmt.Errorf("invalid role %q (want read|write|admin)", role)
 	}
@@ -121,13 +127,21 @@ func (s *Store) CreateToken(ctx context.Context, orgName, role, label string) (s
 	if err != nil {
 		return "", err
 	}
+	var teamID *string
+	if teamName != "" {
+		id, err := s.teamIDByName(ctx, orgName, teamName)
+		if err != nil {
+			return "", err
+		}
+		teamID = &id
+	}
 	plain, err := newToken()
 	if err != nil {
 		return "", err
 	}
 	_, err = s.pool.Exec(ctx, `
-		INSERT INTO api_keys (org_id, token_hash, label, role)
-		VALUES ($1, $2, NULLIF($3,''), $4)`, orgID, hashToken(plain), label, role)
+		INSERT INTO api_keys (org_id, team_id, token_hash, label, role)
+		VALUES ($1, $2, $3, NULLIF($4,''), $5)`, orgID, teamID, hashToken(plain), label, role)
 	if err != nil {
 		return "", err
 	}
@@ -137,9 +151,11 @@ func (s *Store) CreateToken(ctx context.Context, orgName, role, label string) (s
 // ListTokens lists token metadata (no plaintext), optionally filtered by org.
 func (s *Store) ListTokens(ctx context.Context, orgName string) ([]APIKey, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT k.id, o.name, COALESCE(k.label,''), k.role,
+		SELECT k.id, o.name, COALESCE(t.name,''), COALESCE(k.label,''), k.role,
 		       k.created_at, k.last_used_at, k.revoked_at
-		FROM api_keys k JOIN orgs o ON o.id = k.org_id
+		FROM api_keys k
+		JOIN orgs o ON o.id = k.org_id
+		LEFT JOIN teams t ON t.id = k.team_id
 		WHERE ($1 = '' OR o.name = $1)
 		ORDER BY k.created_at DESC`, orgName)
 	if err != nil {
@@ -149,7 +165,7 @@ func (s *Store) ListTokens(ctx context.Context, orgName string) ([]APIKey, error
 	out := []APIKey{}
 	for rows.Next() {
 		var k APIKey
-		if err := rows.Scan(&k.ID, &k.Org, &k.Label, &k.Role,
+		if err := rows.Scan(&k.ID, &k.Org, &k.Team, &k.Label, &k.Role,
 			&k.CreatedAt, &k.LastUsedAt, &k.RevokedAt); err != nil {
 			return nil, err
 		}
@@ -185,14 +201,18 @@ func (s *Store) RevokeToken(ctx context.Context, idPrefix string) error {
 // ErrNotFound for unknown or revoked tokens. Updates last_used_at best-effort.
 func (s *Store) LookupToken(ctx context.Context, plain string) (Principal, error) {
 	var p Principal
+	var teamID *string
 	err := s.pool.QueryRow(ctx, `
-		SELECT org_id, role FROM api_keys
-		WHERE token_hash = $1 AND revoked_at IS NULL`, hashToken(plain)).Scan(&p.OrgID, &p.Role)
+		SELECT org_id, role, team_id FROM api_keys
+		WHERE token_hash = $1 AND revoked_at IS NULL`, hashToken(plain)).Scan(&p.OrgID, &p.Role, &teamID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
 	}
 	if err != nil {
 		return p, err
+	}
+	if teamID != nil {
+		p.TeamID = *teamID
 	}
 	// Best-effort touch; ignore errors.
 	_, _ = s.pool.Exec(ctx, `UPDATE api_keys SET last_used_at = now() WHERE token_hash = $1`, hashToken(plain))

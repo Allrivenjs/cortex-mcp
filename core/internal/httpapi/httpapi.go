@@ -28,13 +28,38 @@ func New(st *store.Store, pub events.Publisher, emb embed.Embedder) *Server {
 
 // Locals keys for the authenticated principal.
 const (
-	localOrgID = "orgID"
-	localRole  = "role"
+	localOrgID  = "orgID"
+	localRole   = "role"
+	localTeamID = "teamID"
 )
 
 func orgID(c fiber.Ctx) string {
 	v, _ := c.Locals(localOrgID).(string)
 	return v
+}
+
+func teamID(c fiber.Ctx) string {
+	v, _ := c.Locals(localTeamID).(string)
+	return v
+}
+
+// teamWriteGate enforces project-level write grants for team-scoped tokens.
+// Org-wide tokens (no team) always pass — the grant system only restricts
+// team-scoped tokens, it never widens access beyond the token's role.
+// Returns proceed=false with resp already written when access is denied.
+func (s *Server) teamWriteGate(c fiber.Ctx, project string) (proceed bool, resp error) {
+	tid := teamID(c)
+	if tid == "" {
+		return true, nil
+	}
+	can, err := s.store.TeamCanWrite(c.Context(), orgID(c), tid, project)
+	if err != nil {
+		return false, c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if !can {
+		return false, c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "team lacks write grant for this project"})
+	}
+	return true, nil
 }
 
 // embedLiteral returns the pgvector literal for text, or "" if embeddings are
@@ -87,6 +112,7 @@ func (s *Server) bearer(c fiber.Ctx) error {
 	}
 	c.Locals(localOrgID, p.OrgID)
 	c.Locals(localRole, p.Role)
+	c.Locals(localTeamID, p.TeamID)
 	return c.Next()
 }
 
@@ -115,6 +141,9 @@ func (s *Server) registerCommit(c fiber.Ctx) error {
 	}
 	if cm.Project == "" || cm.Repo == "" || cm.SHA == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project, repo and sha are required"})
+	}
+	if ok, resp := s.teamWriteGate(c, cm.Project); !ok {
+		return resp
 	}
 	id, err := s.store.RegisterChange(c.Context(), orgID(c), cm)
 	if err != nil {
@@ -167,6 +196,9 @@ func (s *Server) addKnowledge(c fiber.Ctx) error {
 	}
 	if k.Project == "" || k.Title == "" || k.Content == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project, title and content are required"})
+	}
+	if ok, resp := s.teamWriteGate(c, k.Project); !ok {
+		return resp
 	}
 	id, err := s.store.AddKnowledge(c.Context(), orgID(c), k)
 	if err != nil {
@@ -235,6 +267,9 @@ func (s *Server) upsertFeature(c fiber.Ctx) error {
 	if f.Project == "" || f.Name == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project and name are required"})
 	}
+	if ok, resp := s.teamWriteGate(c, f.Project); !ok {
+		return resp
+	}
 	id, err := s.store.UpsertFeature(c.Context(), orgID(c), f)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
@@ -249,6 +284,9 @@ func (s *Server) addDecision(c fiber.Ctx) error {
 	}
 	if d.Project == "" || d.Title == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project and title are required"})
+	}
+	if ok, resp := s.teamWriteGate(c, d.Project); !ok {
+		return resp
 	}
 	id, err := s.store.AddDecision(c.Context(), orgID(c), d)
 	if err != nil {
