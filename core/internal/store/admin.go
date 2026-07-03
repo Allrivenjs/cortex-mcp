@@ -59,11 +59,13 @@ type APIKey struct {
 
 // Principal is the identity resolved from a bearer token by the auth middleware.
 // TeamID is empty for org-wide tokens; when set, writes are limited to
-// projects the team has been granted (see Store.TeamCanWrite).
+// projects the team has been granted (see Store.TeamCanWrite). KeyID
+// identifies the specific api_key, used for the "active agents" stat.
 type Principal struct {
 	OrgID  string
 	Role   string
 	TeamID string
+	KeyID  string
 }
 
 // ErrNotFound is returned by admin lookups when nothing matches.
@@ -215,8 +217,8 @@ func (s *Store) LookupToken(ctx context.Context, plain string) (Principal, error
 	var p Principal
 	var teamID *string
 	err := s.pool.QueryRow(ctx, `
-		SELECT org_id, role, team_id FROM api_keys
-		WHERE token_hash = $1 AND revoked_at IS NULL`, hashToken(plain)).Scan(&p.OrgID, &p.Role, &teamID)
+		SELECT id, org_id, role, team_id FROM api_keys
+		WHERE token_hash = $1 AND revoked_at IS NULL`, hashToken(plain)).Scan(&p.KeyID, &p.OrgID, &p.Role, &teamID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
 	}

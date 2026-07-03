@@ -7,8 +7,14 @@
 package httpapi
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -54,6 +60,12 @@ func (s *Server) AdminRoutes(app *fiber.App) {
 	auth.Get("/tokens", s.requireUserRole(store.UserAdmin), s.adminListTokens)
 	auth.Post("/tokens", s.requireUserRole(store.UserAdmin), s.adminCreateToken)
 	auth.Delete("/tokens/:id", s.requireUserRole(store.UserAdmin), s.adminRevokeToken)
+
+	auth.Get("/stats", s.adminStats)
+	auth.Get("/panels", s.adminListPanels)
+	auth.Post("/panels", s.requireUserRole(store.UserAdmin), s.adminCreatePanel)
+	auth.Delete("/panels/:id", s.requireUserRole(store.UserAdmin), s.adminDeletePanel)
+	auth.Get("/events", s.adminEvents)
 }
 
 // sessionAuth resolves the session bearer into locals. 401 on missing/invalid.
@@ -282,4 +294,100 @@ func (s *Server) cacheOrgName(c fiber.Ctx) error {
 	}
 	c.Locals(localOrgNameCache, name)
 	return c.Next()
+}
+
+// --- stacks: stats, panels, live feed --------------------------------------
+
+func (s *Server) adminStats(c fiber.Ctx) error {
+	days, _ := strconv.Atoi(c.Query("days"))
+	out, err := s.store.Stats(c.Context(), sessionOrgID(c), days)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(out)
+}
+
+func (s *Server) adminListPanels(c fiber.Ctx) error {
+	out, err := s.store.ListPanels(c.Context(), sessionOrgID(c))
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"panels": out})
+}
+
+func (s *Server) adminCreatePanel(c fiber.Ctx) error {
+	var body struct {
+		Title    string          `json:"title"`
+		Kind     string          `json:"kind"`
+		Params   json.RawMessage `json:"params"`
+		Position int             `json:"position"`
+	}
+	if err := c.Bind().Body(&body); err != nil || body.Title == "" || body.Kind == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "title and kind are required"})
+	}
+	p, err := s.store.CreatePanel(c.Context(), sessionOrgID(c), body.Title, body.Kind, body.Params, body.Position)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(fiber.StatusCreated).JSON(p)
+}
+
+func (s *Server) adminDeletePanel(c fiber.Ctx) error {
+	if err := s.store.DeletePanel(c.Context(), sessionOrgID(c), c.Params("id")); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+// adminEvents streams this org's change events as Server-Sent Events.
+//
+// IMPORTANT: SendStreamWriter registers the writer with fasthttp and returns
+// immediately — the handler function itself does NOT block for the
+// connection's lifetime. All per-connection setup (the Redis subscription,
+// its cancellation) therefore lives INSIDE the streamWriter closure, not in
+// the handler body, or it would be torn down before a single byte is sent.
+func (s *Server) adminEvents(c fiber.Ctx) error {
+	org := sessionOrgID(c)
+	c.Set("Content-Type", "text/event-stream")
+	c.Set("Cache-Control", "no-cache")
+	c.Set("Connection", "keep-alive")
+	c.Set("X-Accel-Buffering", "no")
+
+	return c.SendStreamWriter(func(w *bufio.Writer) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		msgs, closeSub, err := s.pub.Subscribe(ctx, org)
+		if err != nil {
+			return
+		}
+		defer closeSub()
+
+		if _, err := fmt.Fprintf(w, ": connected\n\n"); err != nil || w.Flush() != nil {
+			return
+		}
+
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case msg, ok := <-msgs:
+				if !ok {
+					return
+				}
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", msg); err != nil {
+					return
+				}
+				if w.Flush() != nil {
+					return
+				}
+			case <-ticker.C:
+				if _, err := fmt.Fprintf(w, ": ping\n\n"); err != nil {
+					return
+				}
+				if w.Flush() != nil {
+					return
+				}
+			}
+		}
+	})
 }

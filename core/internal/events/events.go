@@ -13,6 +13,7 @@ import (
 
 // ChangeEvent is broadcast after a change is registered.
 type ChangeEvent struct {
+	OrgID   string `json:"org_id"`
 	Project string `json:"project"`
 	ID      string `json:"id"`
 	SHA     string `json:"sha"`
@@ -25,13 +26,21 @@ type ChangeEvent struct {
 // caller's critical path for long and must tolerate being a no-op.
 type Publisher interface {
 	PublishChange(ctx context.Context, ev ChangeEvent) error
+	// Subscribe returns a channel of raw JSON payloads for an org's changes.
+	// Callers must call the returned close func when done. On a no-op
+	// publisher (no Redis configured) the channel never receives anything.
+	Subscribe(ctx context.Context, orgID string) (<-chan string, func(), error)
 	Close() error
 }
 
 type noop struct{}
 
 func (noop) PublishChange(context.Context, ChangeEvent) error { return nil }
-func (noop) Close() error                                     { return nil }
+func (noop) Subscribe(context.Context, string) (<-chan string, func(), error) {
+	ch := make(chan string)
+	return ch, func() {}, nil
+}
+func (noop) Close() error { return nil }
 
 type redisPublisher struct {
 	rdb *redis.Client
@@ -50,15 +59,35 @@ func New(url string) (Publisher, error) {
 	return &redisPublisher{rdb: redis.NewClient(opt)}, nil
 }
 
-// Channel returns the pub/sub channel for a project's changes.
-func Channel(project string) string { return "cortex:" + project + ":changes" }
+// Channel returns the pub/sub channel for an ORG's changes. Scoped by org, not
+// project: project names are only unique per-org, so a per-project channel
+// name would let two orgs with a same-named project cross-leak their live
+// feeds into each other.
+func Channel(orgID string) string { return "cortex:org:" + orgID + ":changes" }
 
 func (r *redisPublisher) PublishChange(ctx context.Context, ev ChangeEvent) error {
 	payload, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
-	return r.rdb.Publish(ctx, Channel(ev.Project), payload).Err()
+	return r.rdb.Publish(ctx, Channel(ev.OrgID), payload).Err()
+}
+
+func (r *redisPublisher) Subscribe(ctx context.Context, orgID string) (<-chan string, func(), error) {
+	sub := r.rdb.Subscribe(ctx, Channel(orgID))
+	msgs := sub.Channel()
+	out := make(chan string)
+	go func() {
+		defer close(out)
+		for m := range msgs {
+			select {
+			case out <- m.Payload:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, func() { _ = sub.Close() }, nil
 }
 
 func (r *redisPublisher) Close() error { return r.rdb.Close() }

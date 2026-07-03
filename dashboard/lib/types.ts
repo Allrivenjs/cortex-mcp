@@ -89,3 +89,41 @@ export interface ProjectContext {
   decisions: Decision[];
   recent_commits: RecentChange[];
 }
+
+export interface DailyTotals {
+  day: string;
+  commits: number;
+  knowledge: number;
+  decisions: number;
+  features: number;
+  breaking: number;
+}
+
+export interface ProjectActivity {
+  project: string;
+  total: number;
+}
+
+export interface EmbeddingCoverage {
+  commits_total: number;
+  commits_embedded: number;
+  knowledge_total: number;
+  knowledge_embedded: number;
+}
+
+export interface StatsOverview {
+  days: DailyTotals[];
+  top_projects: ProjectActivity[];
+  agents_active_today: number;
+  embeddings: EmbeddingCoverage;
+}
+
+export type PanelKind = "counter" | "top_projects" | "timeseries";
+
+export interface Panel {
+  id: string;
+  title: string;
+  kind: PanelKind;
+  params: Record<string, unknown>;
+  position: number;
+}

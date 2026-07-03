@@ -31,6 +31,7 @@ const (
 	localOrgID  = "orgID"
 	localRole   = "role"
 	localTeamID = "teamID"
+	localKeyID  = "keyID"
 )
 
 func orgID(c fiber.Ctx) string {
@@ -40,6 +41,11 @@ func orgID(c fiber.Ctx) string {
 
 func teamID(c fiber.Ctx) string {
 	v, _ := c.Locals(localTeamID).(string)
+	return v
+}
+
+func keyID(c fiber.Ctx) string {
+	v, _ := c.Locals(localKeyID).(string)
 	return v
 }
 
@@ -113,6 +119,7 @@ func (s *Server) bearer(c fiber.Ctx) error {
 	c.Locals(localOrgID, p.OrgID)
 	c.Locals(localRole, p.Role)
 	c.Locals(localTeamID, p.TeamID)
+	c.Locals(localKeyID, p.KeyID)
 	return c.Next()
 }
 
@@ -157,9 +164,13 @@ func (s *Server) registerCommit(c fiber.Ctx) error {
 			log.Printf("publish change: %v", err)
 		}
 	}(events.ChangeEvent{
-		Project: cm.Project, ID: id, SHA: cm.SHA, Branch: cm.Branch,
+		OrgID: orgID(c), Project: cm.Project, ID: id, SHA: cm.SHA, Branch: cm.Branch,
 		What: cm.What, Status: cm.Status,
 	})
+
+	// Bump today's counters for the dashboard "stacks" panels. Off the hot
+	// path: resolves the project id and increments in a background goroutine.
+	go s.bumpStats(orgID(c), cm.Project, keyID(c), "commits", cm.Breaking)
 
 	// Generate the embedding off the write path; search still works via FTS
 	// until it lands.
@@ -205,6 +216,7 @@ func (s *Server) addKnowledge(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	go s.embedKnowledge(id, k.Title+" "+k.Content)
+	go s.bumpStats(orgID(c), k.Project, keyID(c), "knowledge", false)
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "title": k.Title})
 }
 
@@ -274,6 +286,7 @@ func (s *Server) upsertFeature(c fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
+	go s.bumpStats(orgID(c), f.Project, keyID(c), "features", false)
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "name": f.Name})
 }
 
@@ -292,7 +305,17 @@ func (s *Server) addDecision(c fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
+	go s.bumpStats(orgID(c), d.Project, keyID(c), "decisions", false)
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "title": d.Title})
+}
+
+// bumpStats increments today's dashboard counters. Runs in its own goroutine
+// with a fresh context, after the response is already sent — a failure here
+// must never affect the write it's counting.
+func (s *Server) bumpStats(orgID, project, keyID, kind string, breaking bool) {
+	if err := s.store.IncrementStats(context.Background(), orgID, project, keyID, kind, breaking); err != nil {
+		log.Printf("bump stats (%s/%s): %v", project, kind, err)
+	}
 }
 
 // embedCommit / embedKnowledge run in their own goroutine after a write. They
