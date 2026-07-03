@@ -55,13 +55,15 @@ export function registerChangeTool(server: McpServer, client: CortexClient, cfg:
         breaking: args.breaking ?? false,
       });
 
+      let text = `Registered ${git.sha.slice(0, 8)} on ${git.branch} (${git.diffStat}, ${git.filesChanged.length} files) → project "${project}", id ${result.id}, status ${result.status}.`;
+      if (result.leak_warnings?.length) {
+        text += `\n\n⚠ Leak detection flagged this registration:\n` +
+          result.leak_warnings.map((w) => `- ${w}`).join("\n") +
+          `\nIf this is a real secret, rotate it and remove it from what/why/decisions/risks, then re-register.`;
+      }
+
       return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Registered ${git.sha.slice(0, 8)} on ${git.branch} (${git.diffStat}, ${git.filesChanged.length} files) → project "${project}", id ${result.id}, status ${result.status}.`,
-          },
-        ],
+        content: [{ type: "text" as const, text }],
       };
     },
   );

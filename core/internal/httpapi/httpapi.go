@@ -4,6 +4,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/allrivenjs/cortex/core/internal/embed"
 	"github.com/allrivenjs/cortex/core/internal/events"
+	"github.com/allrivenjs/cortex/core/internal/leaks"
 	"github.com/allrivenjs/cortex/core/internal/store"
 )
 
@@ -177,7 +179,27 @@ func (s *Server) registerCommit(c fiber.Ctx) error {
 	text := strings.Join([]string{cm.What, cm.Why, cm.Decisions, cm.Risks}, " ")
 	go s.embedCommit(id, text)
 
-	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "sha": cm.SHA, "status": cm.Status})
+	// Leak scan runs inline (cheap regex) so the response itself can warn the
+	// agent; persisting the alert + publishing it is off the hot path.
+	matches := s.scanForLeaks(c.Context(), orgID(c), cm.What, cm.Why, cm.Decisions, cm.Risks)
+	if len(matches) > 0 {
+		go s.recordLeakAlerts(orgID(c), cm.Project, "commit", id, matches)
+	}
+
+	resp := fiber.Map{"id": id, "sha": cm.SHA, "status": cm.Status}
+	if len(matches) > 0 {
+		resp["leak_warnings"] = leakWarnings(matches)
+	}
+	return c.Status(fiber.StatusCreated).JSON(resp)
+}
+
+// leakWarnings renders scan matches as short agent-facing strings.
+func leakWarnings(matches []leaks.Match) []string {
+	out := make([]string, len(matches))
+	for i, m := range matches {
+		out[i] = fmt.Sprintf("possible secret detected (%s, %s severity): %s", m.RuleName, m.Severity, m.Excerpt)
+	}
+	return out
 }
 
 func (s *Server) search(c fiber.Ctx) error {
@@ -217,6 +239,9 @@ func (s *Server) addKnowledge(c fiber.Ctx) error {
 	}
 	go s.embedKnowledge(id, k.Title+" "+k.Content)
 	go s.bumpStats(orgID(c), k.Project, keyID(c), "knowledge", false)
+	if matches := s.scanForLeaks(c.Context(), orgID(c), k.Title, k.Content); len(matches) > 0 {
+		go s.recordLeakAlerts(orgID(c), k.Project, "knowledge", id, matches)
+	}
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "title": k.Title})
 }
 
@@ -306,6 +331,9 @@ func (s *Server) addDecision(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	go s.bumpStats(orgID(c), d.Project, keyID(c), "decisions", false)
+	if matches := s.scanForLeaks(c.Context(), orgID(c), d.Context, d.Decision, d.Consequences); len(matches) > 0 {
+		go s.recordLeakAlerts(orgID(c), d.Project, "decision", id, matches)
+	}
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "title": d.Title})
 }
 
@@ -315,6 +343,55 @@ func (s *Server) addDecision(c fiber.Ctx) error {
 func (s *Server) bumpStats(orgID, project, keyID, kind string, breaking bool) {
 	if err := s.store.IncrementStats(context.Background(), orgID, project, keyID, kind, breaking); err != nil {
 		log.Printf("bump stats (%s/%s): %v", project, kind, err)
+	}
+}
+
+// scanForLeaks runs the org's enabled leak rules against the given text
+// fields. It's plain regex matching — cheap enough to run inline on the
+// request path so the caller (register_change's response, in particular)
+// can warn the agent immediately, unlike stats/embeddings which are
+// deferred to goroutines.
+func (s *Server) scanForLeaks(ctx context.Context, orgID string, texts ...string) []leaks.Match {
+	rules, err := s.store.ListLeakRules(ctx, orgID)
+	if err != nil {
+		log.Printf("list leak rules: %v", err)
+		return nil
+	}
+	var compiled []leaks.CompiledRule
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		cr, err := leaks.Compile(r.ID, r.Name, r.Pattern, r.Severity)
+		if err != nil {
+			// A bad custom regex shouldn't break every write in the org — skip it.
+			continue
+		}
+		compiled = append(compiled, cr)
+	}
+	if len(compiled) == 0 {
+		return nil
+	}
+	return leaks.Scan(strings.Join(texts, "\n"), compiled)
+}
+
+// recordLeakAlerts persists scan matches and publishes one alert event per
+// match. Runs off the request's hot path (own goroutine, fresh context) —
+// the agent-facing warning was already computed synchronously in scanForLeaks.
+func (s *Server) recordLeakAlerts(orgID, project, source, sourceID string, matches []leaks.Match) {
+	ctx := context.Background()
+	for _, m := range matches {
+		alert, err := s.store.CreateLeakAlert(ctx, orgID, project, m.RuleID, m.RuleName, m.Severity, source, sourceID, m.Excerpt)
+		if err != nil {
+			log.Printf("record leak alert (%s/%s): %v", project, m.RuleName, err)
+			continue
+		}
+		if err := s.pub.PublishAlert(ctx, events.LeakAlertEvent{
+			OrgID: orgID, Project: project, ID: alert.ID, RuleName: m.RuleName,
+			Severity: m.Severity, Source: source, Excerpt: m.Excerpt,
+		}); err != nil {
+			log.Printf("publish alert: %v", err)
+		}
 	}
 }
 

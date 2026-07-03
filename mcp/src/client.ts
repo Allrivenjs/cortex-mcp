@@ -108,7 +108,9 @@ export class CortexClient {
     };
   }
 
-  async registerCommit(p: CommitPayload): Promise<{ id: string; sha: string; status: string }> {
+  async registerCommit(
+    p: CommitPayload,
+  ): Promise<{ id: string; sha: string; status: string; leak_warnings?: string[] }> {
     const res = await fetch(`${this.cfg.server}/api/v1/commits`, {
       method: "POST",
       headers: this.headers,
@@ -117,7 +119,7 @@ export class CortexClient {
     if (!res.ok) {
       throw new Error(`register failed (${res.status}): ${await res.text()}`);
     }
-    return res.json() as Promise<{ id: string; sha: string; status: string }>;
+    return res.json() as Promise<{ id: string; sha: string; status: string; leak_warnings?: string[] }>;
   }
 
   async search(project: string, q: string, limit?: number): Promise<SearchResult> {

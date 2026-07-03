@@ -71,14 +71,22 @@ type Principal struct {
 // ErrNotFound is returned by admin lookups when nothing matches.
 var ErrNotFound = errors.New("not found")
 
-// CreateOrg inserts an org by name (idempotent) and returns it.
+// CreateOrg inserts an org by name (idempotent) and returns it. Also seeds
+// the builtin leak-detection rules, so a brand-new org is protected from the
+// first write onward, not just after someone visits the dashboard.
 func (s *Store) CreateOrg(ctx context.Context, name string) (Org, error) {
 	var o Org
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO orgs (name) VALUES ($1)
 		ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
 		RETURNING id, name, created_at`, name).Scan(&o.ID, &o.Name, &o.CreatedAt)
-	return o, err
+	if err != nil {
+		return o, err
+	}
+	if err := s.EnsureBuiltinLeakRules(ctx, o.ID); err != nil {
+		return o, err
+	}
+	return o, nil
 }
 
 // ListOrgs returns all orgs, newest first.

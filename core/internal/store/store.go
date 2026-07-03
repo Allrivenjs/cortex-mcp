@@ -34,7 +34,28 @@ func New(ctx context.Context, dsn string) (*Store, error) {
 	if err := migrate(ctx, pool); err != nil {
 		return nil, err
 	}
-	return &Store{pool: pool}, nil
+	st := &Store{pool: pool}
+	if err := st.backfillBuiltinLeakRules(ctx); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// backfillBuiltinLeakRules ensures every existing org has the current builtin
+// rule set. Idempotent (ON CONFLICT DO NOTHING per rule), so this is cheap to
+// run on every boot and is how an org created before a new builtin rule was
+// added to leaks.Builtin picks it up.
+func (s *Store) backfillBuiltinLeakRules(ctx context.Context) error {
+	orgs, err := s.ListOrgs(ctx)
+	if err != nil {
+		return fmt.Errorf("list orgs for leak rule backfill: %w", err)
+	}
+	for _, o := range orgs {
+		if err := s.EnsureBuiltinLeakRules(ctx, o.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrate applies every embedded migration in filename order. Each file is

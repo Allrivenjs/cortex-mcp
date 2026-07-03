@@ -127,3 +127,29 @@ export interface Panel {
   params: Record<string, unknown>;
   position: number;
 }
+
+export type Severity = "low" | "medium" | "high";
+
+export interface LeakRule {
+  id: string;
+  name: string;
+  pattern: string;
+  severity: Severity;
+  enabled: boolean;
+  builtin: boolean;
+  created_at: string;
+}
+
+export type LeakAlertStatus = "open" | "dismissed" | "resolved";
+
+export interface LeakAlert {
+  id: string;
+  project: string;
+  rule_name: string;
+  severity: Severity;
+  source: string;
+  source_id: string;
+  excerpt: string;
+  status: LeakAlertStatus;
+  created_at: string;
+}

@@ -66,6 +66,15 @@ func (s *Server) AdminRoutes(app *fiber.App) {
 	auth.Post("/panels", s.requireUserRole(store.UserAdmin), s.adminCreatePanel)
 	auth.Delete("/panels/:id", s.requireUserRole(store.UserAdmin), s.adminDeletePanel)
 	auth.Get("/events", s.adminEvents)
+
+	auth.Get("/leak-rules", s.adminListLeakRules)
+	auth.Post("/leak-rules", s.requireUserRole(store.UserAdmin), s.adminCreateLeakRule)
+	auth.Post("/leak-rules/:id/toggle", s.requireUserRole(store.UserAdmin), s.adminToggleLeakRule)
+	auth.Delete("/leak-rules/:id", s.requireUserRole(store.UserAdmin), s.adminDeleteLeakRule)
+
+	auth.Get("/leaks", s.adminListLeaks)
+	auth.Get("/leaks/count", s.adminLeaksCount)
+	auth.Post("/leaks/:id/status", s.adminSetLeakStatus)
 }
 
 // sessionAuth resolves the session bearer into locals. 401 on missing/invalid.
@@ -330,6 +339,73 @@ func (s *Server) adminCreatePanel(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.Status(fiber.StatusCreated).JSON(p)
+}
+
+// --- leak detection ---------------------------------------------------------
+
+func (s *Server) adminListLeakRules(c fiber.Ctx) error {
+	out, err := s.store.ListLeakRules(c.Context(), sessionOrgID(c))
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"rules": out})
+}
+
+func (s *Server) adminCreateLeakRule(c fiber.Ctx) error {
+	var body struct{ Name, Pattern, Severity string }
+	if err := c.Bind().Body(&body); err != nil || body.Name == "" || body.Pattern == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "name and pattern are required"})
+	}
+	r, err := s.store.CreateLeakRule(c.Context(), sessionOrgID(c), body.Name, body.Pattern, body.Severity)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(fiber.StatusCreated).JSON(r)
+}
+
+func (s *Server) adminToggleLeakRule(c fiber.Ctx) error {
+	var body struct{ Enabled bool }
+	if err := c.Bind().Body(&body); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "enabled is required"})
+	}
+	if err := s.store.SetLeakRuleEnabled(c.Context(), sessionOrgID(c), c.Params("id"), body.Enabled); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+func (s *Server) adminDeleteLeakRule(c fiber.Ctx) error {
+	if err := s.store.DeleteLeakRule(c.Context(), sessionOrgID(c), c.Params("id")); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"ok": true})
+}
+
+func (s *Server) adminListLeaks(c fiber.Ctx) error {
+	out, err := s.store.ListLeakAlerts(c.Context(), sessionOrgID(c), c.Query("status"))
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"alerts": out})
+}
+
+func (s *Server) adminLeaksCount(c fiber.Ctx) error {
+	n, err := s.store.CountLeakAlerts(c.Context(), sessionOrgID(c), c.Query("status"))
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"count": n})
+}
+
+func (s *Server) adminSetLeakStatus(c fiber.Ctx) error {
+	var body struct{ Status string }
+	if err := c.Bind().Body(&body); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "status is required"})
+	}
+	if err := s.store.SetLeakAlertStatus(c.Context(), sessionOrgID(c), c.Params("id"), body.Status); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"ok": true})
 }
 
 func (s *Server) adminDeletePanel(c fiber.Ctx) error {

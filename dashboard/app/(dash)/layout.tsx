@@ -20,6 +20,10 @@ export default async function DashLayout({ children }: { children: React.ReactNo
     throw e;
   }
 
+  const { count: openLeaks } = await coreFetch<{ count: number }>("/admin/api/leaks/count?status=open").catch(
+    () => ({ count: 0 }),
+  );
+
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -27,6 +31,9 @@ export default async function DashLayout({ children }: { children: React.ReactNo
         {LINKS.map((l) => (
           <a key={l.href} className="navlink" href={l.href}>{l.label}</a>
         ))}
+        <a className="navlink" href="/leaks">
+          Fugas{openLeaks > 0 && <span className="badge danger" style={{ marginLeft: 6 }}>{openLeaks}</span>}
+        </a>
       </aside>
       <main className="main">
         <div className="topbar">
