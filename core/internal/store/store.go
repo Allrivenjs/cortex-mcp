@@ -726,6 +726,109 @@ func (s *Store) Context(ctx context.Context, orgID, project string, recentLimit 
 	return out, nil
 }
 
+// --- context digest (cheap agent startup read) -----------------------------
+
+// DigestStats is the 7-day activity summary for one project — a straight
+// SUM over the existing stats_daily rollup, so this costs nothing extra to
+// compute (no scanning commits/knowledge/decisions tables).
+type DigestStats struct {
+	Commits   int `json:"commits"`
+	Knowledge int `json:"knowledge"`
+	Decisions int `json:"decisions"`
+	Features  int `json:"features"`
+	Breaking  int `json:"breaking"`
+}
+
+// Digest is a deliberately small alternative to Context: capped lists, no
+// full commit/decision bodies. It's what an agent should read on startup
+// instead of the full ProjectContext — see internal/leaks-sized token
+// budgeting rationale in the MCP get_context_digest tool.
+type Digest struct {
+	Project        string      `json:"project"`
+	Exists         bool        `json:"exists"`
+	Stats7d        DigestStats `json:"stats_7d"`
+	ActiveFeatures []string    `json:"active_features"` // "name (status)", capped
+	Patterns       []string    `json:"patterns"`        // capped
+	OpenRisks      []string    `json:"open_risks"`      // "sha: risk excerpt", capped
+}
+
+// Digest assembles the compact summary for a project, scoped to an org.
+func (s *Store) Digest(ctx context.Context, orgID, project string) (Digest, error) {
+	out := Digest{Project: project, ActiveFeatures: []string{}, Patterns: []string{}, OpenRisks: []string{}}
+	projectID, found, err := s.lookupProjectID(ctx, orgID, project)
+	if err != nil {
+		return out, err
+	}
+	out.Exists = found
+	if !found {
+		return out, nil
+	}
+
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(commits),0), COALESCE(SUM(knowledge),0), COALESCE(SUM(decisions),0),
+		       COALESCE(SUM(features),0), COALESCE(SUM(breaking),0)
+		FROM stats_daily WHERE org_id = $1 AND project_id = $2 AND day >= CURRENT_DATE - 6`,
+		orgID, projectID,
+	).Scan(&out.Stats7d.Commits, &out.Stats7d.Knowledge, &out.Stats7d.Decisions, &out.Stats7d.Features, &out.Stats7d.Breaking); err != nil {
+		return out, err
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT name, COALESCE(status,'')
+		FROM features
+		WHERE project_id = $1 AND COALESCE(status,'') NOT IN ('done','deprecated')
+		ORDER BY updated_at DESC LIMIT 8`, projectID)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var name, status string
+		if err := rows.Scan(&name, &status); err != nil {
+			rows.Close()
+			return out, err
+		}
+		if status != "" {
+			name += " (" + status + ")"
+		}
+		out.ActiveFeatures = append(out.ActiveFeatures, name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+
+	patterns, err := s.Patterns(ctx, orgID, project)
+	if err != nil {
+		return out, err
+	}
+	if len(patterns) > 10 {
+		patterns = patterns[:10]
+	}
+	out.Patterns = patterns
+
+	rows, err = s.pool.Query(ctx, `
+		SELECT c.sha, LEFT(c.risks, 140)
+		FROM commits c
+		JOIN repositories r ON r.id = c.repository_id
+		WHERE r.project_id = $1 AND c.risks IS NOT NULL AND c.risks <> '' AND COALESCE(c.status,'') <> 'done'
+		ORDER BY c.committed_at DESC NULLS LAST LIMIT 5`, projectID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sha, risk string
+		if err := rows.Scan(&sha, &risk); err != nil {
+			return out, err
+		}
+		if len(sha) > 8 {
+			sha = sha[:8]
+		}
+		out.OpenRisks = append(out.OpenRisks, sha+": "+risk)
+	}
+	return out, rows.Err()
+}
+
 // --- project listing (dashboard) -------------------------------------------
 
 // ProjectSummary is one row of the dashboard's project list: enough to sort by

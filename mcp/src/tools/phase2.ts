@@ -5,7 +5,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import type { CortexClient } from "../client.js";
 import type { Config } from "../config.js";
-import { resolveProject } from "./util.js";
+import { resolveProject, capField } from "./util.js";
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
 const noProject = () => ({
@@ -24,6 +24,7 @@ export function registerPhase2Tools(server: McpServer, client: CortexClient, cfg
         path: z.string().optional().describe("Substring of a changed file path"),
         limit: z.number().int().positive().max(100).optional(),
         project: z.string().optional(),
+        brief: z.boolean().optional().describe("One line per hit (sha + what only) — cheaper on tokens"),
       },
     },
     async (args) => {
@@ -35,11 +36,14 @@ export function registerPhase2Tools(server: McpServer, client: CortexClient, cfg
         limit: args.limit,
       });
       if (rows.length === 0) return text(`No changes recorded for "${project}".`);
+      if (args.brief) {
+        return text(rows.map((r) => `${r.sha.slice(0, 8)} ${r.what}`).join("\n"));
+      }
       const body = rows
         .map((r) => {
           const when = r.committed_at ? r.committed_at.slice(0, 10) : "?";
           const files = r.files_changed.slice(0, 4).join(", ");
-          return `- [${r.sha.slice(0, 8)} @ ${r.branch}] ${when} (${r.diff_stat}) ${r.status}\n  ${r.what}${files ? `\n  files: ${files}` : ""}`;
+          return `- [${r.sha.slice(0, 8)} @ ${r.branch}] ${when} (${r.diff_stat}) ${r.status}\n  ${capField(r.what, cfg.fieldCap)}${files ? `\n  files: ${files}` : ""}`;
         })
         .join("\n");
       return text(body);
@@ -50,7 +54,11 @@ export function registerPhase2Tools(server: McpServer, client: CortexClient, cfg
     "get_project_context",
     {
       title: "Get project context",
-      description: "At-a-glance summary: active features, patterns in use, recent decisions, latest changes. Read this before starting work.",
+      description:
+        "Full-detail project summary: active features with descriptions, patterns, recent " +
+        "decisions, latest changes. Costs more tokens than get_context_digest — call that " +
+        "first and only reach for this when you need the fuller detail (e.g. feature " +
+        "descriptions, more decisions/commits than the digest carries).",
       inputSchema: {
         recent_limit: z.number().int().positive().max(50).optional(),
         project: z.string().optional(),
@@ -66,7 +74,9 @@ export function registerPhase2Tools(server: McpServer, client: CortexClient, cfg
       if (ctx.features.length) {
         parts.push(
           "## Features\n" +
-            ctx.features.map((f) => `- ${f.name} (${f.status || "?"})${f.description ? ` — ${f.description}` : ""}`).join("\n"),
+            ctx.features
+              .map((f) => `- ${f.name} (${f.status || "?"})${f.description ? ` — ${capField(f.description, cfg.fieldCap)}` : ""}`)
+              .join("\n"),
         );
       }
       if (ctx.patterns.length) parts.push("## Patterns in use\n" + ctx.patterns.join(", "));
@@ -76,7 +86,7 @@ export function registerPhase2Tools(server: McpServer, client: CortexClient, cfg
       if (ctx.recent_commits.length) {
         parts.push(
           "## Recent changes\n" +
-            ctx.recent_commits.map((r) => `- [${r.sha.slice(0, 8)}] ${r.what} (${r.status})`).join("\n"),
+            ctx.recent_commits.map((r) => `- [${r.sha.slice(0, 8)}] ${capField(r.what, cfg.fieldCap)} (${r.status})`).join("\n"),
         );
       }
       return text(parts.join("\n\n"));

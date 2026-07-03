@@ -93,6 +93,7 @@ func (s *Server) Routes(app *fiber.App) {
 	api.Get("/commits/recent", s.recentChanges)
 	api.Get("/search", s.search)
 	api.Get("/context", s.projectContext)
+	api.Get("/digest", s.projectDigest)
 	api.Get("/patterns", s.patterns)
 	api.Get("/features/check", s.checkFeature)
 
@@ -265,6 +266,18 @@ func (s *Server) projectContext(c fiber.Ctx) error {
 	}
 	limit, _ := strconv.Atoi(c.Query("recent_limit"))
 	out, err := s.store.Context(c.Context(), orgID(c), project, limit)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(out)
+}
+
+func (s *Server) projectDigest(c fiber.Ctx) error {
+	project := c.Query("project")
+	if project == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "project is required"})
+	}
+	out, err := s.store.Digest(c.Context(), orgID(c), project)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}

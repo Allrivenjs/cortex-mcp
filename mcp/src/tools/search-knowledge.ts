@@ -6,6 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CortexClient } from "../client.js";
 import type { Config } from "../config.js";
 import { readHead } from "../git.js";
+import { capField } from "./util.js";
 
 export function searchKnowledgeTool(server: McpServer, client: CortexClient, cfg: Config) {
   server.registerTool(
@@ -19,6 +20,7 @@ export function searchKnowledgeTool(server: McpServer, client: CortexClient, cfg
         query: z.string().describe("Search text, in English (stored text is English), e.g. 'stock handling in checkout'"),
         limit: z.number().int().positive().max(50).optional(),
         project: z.string().optional().describe("Project name (default: repo)"),
+        brief: z.boolean().optional().describe("One line per hit (title/what only) — cheaper on tokens"),
       },
     },
     async (args) => {
@@ -42,6 +44,13 @@ export function searchKnowledgeTool(server: McpServer, client: CortexClient, cfg
         return { content: [{ type: "text" as const, text: `No matches for "${args.query}" in "${project}".` }] };
       }
 
+      if (args.brief) {
+        const sections: string[] = [];
+        if (commits.length) sections.push("## Changes\n" + commits.map((h) => `${h.sha.slice(0, 8)} ${h.what}`).join("\n"));
+        if (knowledge.length) sections.push("## Knowledge\n" + knowledge.map((k) => k.title).join("\n"));
+        return { content: [{ type: "text" as const, text: sections.join("\n\n") }] };
+      }
+
       const sections: string[] = [];
 
       if (commits.length) {
@@ -50,9 +59,9 @@ export function searchKnowledgeTool(server: McpServer, client: CortexClient, cfg
             const files = h.files_changed.slice(0, 5).join(", ");
             return [
               `${i + 1}. [${h.sha.slice(0, 8)} @ ${h.branch}] (rank ${h.rank.toFixed(3)})`,
-              `   what: ${h.what}`,
-              h.why ? `   why: ${h.why}` : "",
-              h.risks ? `   risks: ${h.risks}` : "",
+              `   what: ${capField(h.what, cfg.fieldCap)}`,
+              h.why ? `   why: ${capField(h.why, cfg.fieldCap)}` : "",
+              h.risks ? `   risks: ${capField(h.risks, cfg.fieldCap)}` : "",
               files ? `   files: ${files}` : "",
             ]
               .filter(Boolean)
@@ -66,7 +75,7 @@ export function searchKnowledgeTool(server: McpServer, client: CortexClient, cfg
         const body = knowledge
           .map((k, i) => {
             const tags = k.tags.length ? ` [${k.tags.join(", ")}]` : "";
-            return `${i + 1}. ${k.title}${tags} (rank ${k.rank.toFixed(3)})\n   ${k.content}`;
+            return `${i + 1}. ${k.title}${tags} (rank ${k.rank.toFixed(3)})\n   ${capField(k.content, cfg.fieldCap)}`;
           })
           .join("\n\n");
         sections.push(`## Knowledge\n${body}`);

@@ -71,6 +71,23 @@ export interface ProjectContext {
   recent_commits: RecentChange[];
 }
 
+export interface DigestStats {
+  commits: number;
+  knowledge: number;
+  decisions: number;
+  features: number;
+  breaking: number;
+}
+
+export interface Digest {
+  project: string;
+  exists: boolean;
+  stats_7d: DigestStats;
+  active_features: string[];
+  patterns: string[];
+  open_risks: string[];
+}
+
 export interface FeatureCheck {
   features: Feature[];
   commits: SearchHit[];
@@ -153,6 +170,12 @@ export class CortexClient {
     url.searchParams.set("project", project);
     if (recentLimit) url.searchParams.set("recent_limit", String(recentLimit));
     return this.getJSON<ProjectContext>(url);
+  }
+
+  async digest(project: string): Promise<Digest> {
+    const url = new URL(`${this.cfg.server}/api/v1/digest`);
+    url.searchParams.set("project", project);
+    return this.getJSON<Digest>(url);
   }
 
   async patterns(project: string): Promise<string[]> {

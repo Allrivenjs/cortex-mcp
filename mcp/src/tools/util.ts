@@ -12,3 +12,12 @@ export function resolveProject(arg: string | undefined, cfg: Config): string {
     return "";
   }
 }
+
+// capField truncates a free-text field to at most `max` characters (default:
+// cfg.fieldCap), so one verbose why/risks/content field can't blow out an
+// otherwise-reasonable tool response. Applied to normal (non-brief) output;
+// brief mode drops these fields entirely instead.
+export function capField(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return s.slice(0, max - 1) + "…";
+}
