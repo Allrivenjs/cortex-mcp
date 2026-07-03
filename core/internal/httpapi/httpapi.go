@@ -14,6 +14,7 @@ import (
 	"github.com/allrivenjs/cortex/core/internal/embed"
 	"github.com/allrivenjs/cortex/core/internal/events"
 	"github.com/allrivenjs/cortex/core/internal/leaks"
+	"github.com/allrivenjs/cortex/core/internal/license"
 	"github.com/allrivenjs/cortex/core/internal/store"
 )
 
@@ -22,10 +23,24 @@ type Server struct {
 	store    *store.Store
 	pub      events.Publisher
 	embedder embed.Embedder
+	lic      *license.Manager
 }
 
-func New(st *store.Store, pub events.Publisher, emb embed.Embedder) *Server {
-	return &Server{store: st, pub: pub, embedder: emb}
+func New(st *store.Store, pub events.Publisher, emb embed.Embedder, lic *license.Manager) *Server {
+	return &Server{store: st, pub: pub, embedder: emb, lic: lic}
+}
+
+// lockGate blocks a request when the instance is licensed AND locked
+// (expired / revoked / bad signature / no heartbeat for 72h). Unlicensed
+// self-host instances (no CORTEX_LICENSE configured) always pass — the
+// kill-switch only ever applies to instances the vendor issued a license
+// for in the first place.
+func (s *Server) lockGate(c fiber.Ctx) error {
+	locked, reason := s.lic.IsLocked()
+	if !locked {
+		return c.Next()
+	}
+	return c.Status(fiber.StatusLocked).JSON(fiber.Map{"error": "instance locked", "reason": reason})
 }
 
 // Locals keys for the authenticated principal.
@@ -88,7 +103,7 @@ func (s *Server) embedLiteral(ctx context.Context, text string) string {
 func (s *Server) Routes(app *fiber.App) {
 	app.Get("/health", s.health)
 
-	api := app.Group("/api/v1", s.bearer)
+	api := app.Group("/api/v1", s.lockGate, s.bearer)
 	// Reads require the `read` role; writes require `write`.
 	api.Get("/commits/recent", s.recentChanges)
 	api.Get("/search", s.search)

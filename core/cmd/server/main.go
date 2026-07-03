@@ -12,6 +12,7 @@ import (
 	"github.com/allrivenjs/cortex/core/internal/embed"
 	"github.com/allrivenjs/cortex/core/internal/events"
 	"github.com/allrivenjs/cortex/core/internal/httpapi"
+	"github.com/allrivenjs/cortex/core/internal/license"
 	"github.com/allrivenjs/cortex/core/internal/store"
 )
 
@@ -68,8 +69,19 @@ func main() {
 		log.Printf("cortex: embeddings enabled (hybrid search)")
 	}
 
+	// Licensing / remote kill-switch. Unconfigured (CORTEX_LICENSE empty) means
+	// free self-host mode — the gate never blocks anything. See internal/license.
+	pubKey := env("CORTEX_LICENSE_PUBKEY", license.DefaultPublicKeyB64)
+	lic := license.NewManager(st, pubKey, os.Getenv("CORTEX_LICENSE_URL"))
+	if err := lic.Start(ctx, os.Getenv("CORTEX_LICENSE")); err != nil {
+		log.Fatalf("license: %v", err)
+	}
+	if lic.State().Enabled {
+		log.Printf("cortex: licensing enabled")
+	}
+
 	app := fiber.New()
-	srv := httpapi.New(st, pub, emb)
+	srv := httpapi.New(st, pub, emb, lic)
 	srv.Routes(app)
 	srv.AdminRoutes(app)
 

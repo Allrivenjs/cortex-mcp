@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { coreFetch, ApiError } from "@/lib/api";
-import type { Me } from "@/lib/types";
+import type { Me, LicenseState } from "@/lib/types";
 import { logout } from "@/lib/session";
+import LicenseLock from "./license-lock";
 
 const LINKS = [
   { href: "/home", label: "Home" },
@@ -18,6 +19,13 @@ export default async function DashLayout({ children }: { children: React.ReactNo
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) redirect("/login");
     throw e;
+  }
+
+  const license = await coreFetch<LicenseState>("/admin/api/license").catch(
+    () => ({ enabled: false, status: "active" }) as LicenseState,
+  );
+  if (license.status === "locked") {
+    return <LicenseLock state={license} canApply={me.role === "admin" || me.role === "owner"} />;
   }
 
   const { count: openLeaks } = await coreFetch<{ count: number }>("/admin/api/leaks/count?status=open").catch(

@@ -28,6 +28,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "cortex admin:", err)
 			os.Exit(1)
 		}
+	case "license":
+		if err := runLicense(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "cortex license:", err)
+			os.Exit(1)
+		}
 	case "version", "-v", "--version":
 		fmt.Println("cortex 0.1.0")
 	default:
@@ -42,6 +47,7 @@ func usage() {
 commands:
   init     wire the current repo into Cortex (.cortex.yml + .mcp.json)
   admin    manage orgs and tokens (needs CORTEX_DSN) — run 'cortex admin' for help
+  license  vendor tooling: keygen / sign licenses — run 'cortex license' for help
   version  print version
 
 init flags:

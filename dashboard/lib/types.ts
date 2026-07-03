@@ -142,6 +142,16 @@ export interface LeakRule {
 
 export type LeakAlertStatus = "open" | "dismissed" | "resolved";
 
+export interface LicenseState {
+  enabled: boolean;
+  status: "active" | "grace" | "locked";
+  reason?: string;
+  instance_id?: string;
+  org?: string;
+  plan?: string;
+  expires_at?: string;
+}
+
 export interface LeakAlert {
   id: string;
   project: string;

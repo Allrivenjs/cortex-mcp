@@ -115,6 +115,20 @@ export interface SearchResult {
   knowledge: KnowledgeHit[];
 }
 
+// LockedError is thrown when the Core responds 423 — the instance is
+// licensed and locked (expired / revoked / no heartbeat). Agents should
+// surface this verbatim rather than retry.
+export class LockedError extends Error {}
+
+async function lockedMessage(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { reason?: string };
+    return `Cortex instance locked${body.reason ? ` (${body.reason})` : ""} — contact your provider.`;
+  } catch {
+    return "Cortex instance locked — contact your provider.";
+  }
+}
+
 export class CortexClient {
   constructor(private cfg: Config) {}
 
@@ -133,6 +147,7 @@ export class CortexClient {
       headers: this.headers,
       body: JSON.stringify(p),
     });
+    if (res.status === 423) throw new LockedError(await lockedMessage(res));
     if (!res.ok) {
       throw new Error(`register failed (${res.status}): ${await res.text()}`);
     }
@@ -202,6 +217,7 @@ export class CortexClient {
 
   private async getJSON<T>(url: URL): Promise<T> {
     const res = await fetch(url, { headers: this.headers });
+    if (res.status === 423) throw new LockedError(await lockedMessage(res));
     if (!res.ok) throw new Error(`GET ${url.pathname} failed (${res.status}): ${await res.text()}`);
     return res.json() as Promise<T>;
   }
@@ -212,6 +228,7 @@ export class CortexClient {
       headers: this.headers,
       body: JSON.stringify(body),
     });
+    if (res.status === 423) throw new LockedError(await lockedMessage(res));
     if (!res.ok) throw new Error(`POST ${path} failed (${res.status}): ${await res.text()}`);
     return res.json() as Promise<T>;
   }

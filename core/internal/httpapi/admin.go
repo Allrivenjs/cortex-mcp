@@ -38,9 +38,16 @@ func (s *Server) AdminRoutes(app *fiber.App) {
 	admin := app.Group("/admin/api")
 	admin.Post("/login", s.adminLogin)
 
-	auth := admin.Group("", s.sessionAuth, s.cacheOrgName)
-	auth.Post("/logout", s.adminLogout)
-	auth.Get("/me", s.adminMe)
+	authed := admin.Group("", s.sessionAuth, s.cacheOrgName)
+	authed.Post("/logout", s.adminLogout)
+	authed.Get("/me", s.adminMe)
+	// License status/apply must stay reachable while locked — otherwise an
+	// admin who's just been locked out has no way to unlock the instance.
+	authed.Get("/license", s.adminGetLicense)
+	authed.Post("/license", s.requireUserRole(store.UserAdmin), s.adminApplyLicense)
+
+	// Everything else requires the instance to be unlocked.
+	auth := authed.Group("", s.lockGate)
 
 	auth.Get("/projects", s.adminListProjects)
 	auth.Get("/projects/:name", s.adminProjectDetail)
@@ -339,6 +346,28 @@ func (s *Server) adminCreatePanel(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.Status(fiber.StatusCreated).JSON(p)
+}
+
+// --- licensing ---------------------------------------------------------------
+
+func (s *Server) adminGetLicense(c fiber.Ctx) error {
+	return c.JSON(s.lic.State())
+}
+
+func (s *Server) adminApplyLicense(c fiber.Ctx) error {
+	var body struct {
+		License json.RawMessage `json:"license"`
+	}
+	if err := c.Bind().Body(&body); err != nil || len(body.License) == 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "license is required"})
+	}
+	if err := s.lic.Apply(c.Context(), body.License); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	// A syntactically valid but expired/forged license isn't a request error —
+	// it's a successful apply that results in a locked state. 200 either way;
+	// the caller reads .status/.reason to see the outcome.
+	return c.JSON(s.lic.State())
 }
 
 // --- leak detection ---------------------------------------------------------

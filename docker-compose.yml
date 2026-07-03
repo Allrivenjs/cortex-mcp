@@ -76,6 +76,14 @@ services:
       CORTEX_OLLAMA: "http://ollama:11434"
       # The prod secret bootstraps an admin token (org 'default') on first start.
       CORTEX_ADMIN_TOKEN: "${CORTEX_TOKEN:?set CORTEX_TOKEN for prod}"
+      # Licensing / remote kill-switch — all optional. Unset CORTEX_LICENSE means
+      # free self-host mode (no gating at all). See internal/license.
+      CORTEX_LICENSE: "${CORTEX_LICENSE:-}"
+      CORTEX_LICENSE_PUBKEY: "${CORTEX_LICENSE_PUBKEY:-}"
+      CORTEX_LICENSE_URL: "${CORTEX_LICENSE_URL:-}"
+      # CORTEX_LICENSE is a path INSIDE the container — mount the license file
+      # via a docker-compose.override.yml (e.g. "./license.json:/license.json:ro")
+      # to actually use it; left unmounted by default so `make prod` stays free-mode.
     ports:
       - "8742:8742"
     restart: unless-stopped
