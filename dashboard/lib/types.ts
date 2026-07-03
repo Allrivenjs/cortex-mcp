@@ -8,6 +8,14 @@ export interface Me {
   role: string;
   email: string;
   org: string;
+  is_superadmin: boolean;
+}
+
+export interface PlatformOrgSummary {
+  name: string;
+  created_at: string;
+  users: number;
+  projects: number;
 }
 
 export interface User {

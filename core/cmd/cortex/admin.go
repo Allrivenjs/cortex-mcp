@@ -21,6 +21,8 @@ func adminUsage() {
   user create --org <n> --email <e> --password <p> [--name <n>] [--role <r>]
                                             create a dashboard login (role: owner|admin|member)
   user list --org <name>                    list users
+  user promote-superadmin --email <e>       grant cross-org platform admin (CLI-only, see docs)
+  user demote-superadmin --email <e>        revoke it
 
   team create --org <name> <team-name>      create a team
   team list --org <name>                    list teams
@@ -201,9 +203,36 @@ func adminUser(ctx context.Context, args []string) error {
 		}
 		return w.Flush()
 
+	case "promote-superadmin":
+		return setSuperadmin(ctx, st, args[1:], true)
+
+	case "demote-superadmin":
+		return setSuperadmin(ctx, st, args[1:], false)
+
 	default:
 		return fmt.Errorf("unknown user subcommand %q", args[0])
 	}
+}
+
+// setSuperadmin flips a user's platform-superadmin flag. Deliberately CLI-only
+// (no HTTP endpoint) — see migration 0010.
+func setSuperadmin(ctx context.Context, st *store.Store, args []string, val bool) error {
+	var email string
+	if _, err := parseFlags(args, map[string]*string{"--email": &email}); err != nil {
+		return err
+	}
+	if email == "" {
+		return fmt.Errorf("usage: cortex admin user promote-superadmin --email <e>")
+	}
+	if err := st.SetSuperadmin(ctx, email, val); err != nil {
+		return err
+	}
+	verb := "promoted to"
+	if !val {
+		verb = "demoted from"
+	}
+	fmt.Printf("%q %s platform superadmin\n", email, verb)
+	return nil
 }
 
 func adminTeam(ctx context.Context, args []string) error {

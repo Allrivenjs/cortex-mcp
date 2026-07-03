@@ -42,6 +42,11 @@ export default async function DashLayout({ children }: { children: React.ReactNo
         <a className="navlink" href="/leaks">
           Fugas{openLeaks > 0 && <span className="badge danger" style={{ marginLeft: 6 }}>{openLeaks}</span>}
         </a>
+        {me.is_superadmin && (
+          <a className="navlink" href="/platform">
+            Platform <span className="badge">superadmin</span>
+          </a>
+        )}
       </aside>
       <main className="main">
         <div className="topbar">

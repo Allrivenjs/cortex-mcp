@@ -22,16 +22,21 @@ import (
 )
 
 const (
-	localUserID    = "userID"
-	localUserOrg   = "userOrgID"
-	localUserRl    = "userRole"
-	localUserEmail = "userEmail"
+	localUserID         = "userID"
+	localUserOrg        = "userOrgID"
+	localUserRl         = "userRole"
+	localUserEmail      = "userEmail"
+	localUserSuperadmin = "userSuperadmin"
 )
 
 func sessionUserID(c fiber.Ctx) string { v, _ := c.Locals(localUserID).(string); return v }
 func sessionOrgID(c fiber.Ctx) string  { v, _ := c.Locals(localUserOrg).(string); return v }
 func sessionRole(c fiber.Ctx) string   { v, _ := c.Locals(localUserRl).(string); return v }
 func sessionEmail(c fiber.Ctx) string  { v, _ := c.Locals(localUserEmail).(string); return v }
+func sessionSuperadmin(c fiber.Ctx) bool {
+	v, _ := c.Locals(localUserSuperadmin).(bool)
+	return v
+}
 
 // AdminRoutes registers the dashboard-facing admin API under /admin/api.
 func (s *Server) AdminRoutes(app *fiber.App) {
@@ -48,6 +53,10 @@ func (s *Server) AdminRoutes(app *fiber.App) {
 
 	// Everything else requires the instance to be unlocked.
 	auth := authed.Group("", s.lockGate)
+
+	// Cross-org (platform superadmin only) — the vendor onboarding new companies.
+	auth.Get("/platform/orgs", s.requireSuperadmin, s.platformListOrgs)
+	auth.Post("/platform/orgs", s.requireSuperadmin, s.platformCreateOrg)
 
 	auth.Get("/projects", s.adminListProjects)
 	auth.Get("/projects/:name", s.adminProjectDetail)
@@ -102,6 +111,7 @@ func (s *Server) sessionAuth(c fiber.Ctx) error {
 	c.Locals(localUserOrg, sess.OrgID)
 	c.Locals(localUserRl, sess.Role)
 	c.Locals(localUserEmail, sess.Email)
+	c.Locals(localUserSuperadmin, sess.IsSuperadmin)
 	return c.Next()
 }
 
@@ -114,6 +124,15 @@ func (s *Server) requireUserRole(min string) fiber.Handler {
 		}
 		return c.Next()
 	}
+}
+
+// requireSuperadmin gates a route on the platform-superadmin flag — separate
+// from requireUserRole because it's cross-org, not ranked within one org.
+func (s *Server) requireSuperadmin(c fiber.Ctx) error {
+	if !sessionSuperadmin(c) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "superadmin only"})
+	}
+	return c.Next()
 }
 
 func (s *Server) adminLogin(c fiber.Ctx) error {
@@ -138,7 +157,35 @@ func (s *Server) adminMe(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"user_id": sessionUserID(c), "org_id": sessionOrgID(c),
 		"role": sessionRole(c), "email": sessionEmail(c), "org": sessionOrgName(c),
+		"is_superadmin": sessionSuperadmin(c),
 	})
+}
+
+// --- platform superadmin: cross-org onboarding ------------------------------
+
+func (s *Server) platformListOrgs(c fiber.Ctx) error {
+	out, err := s.store.ListOrgsWithStats(c.Context())
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"orgs": out})
+}
+
+func (s *Server) platformCreateOrg(c fiber.Ctx) error {
+	var body struct {
+		Org           string `json:"org"`
+		OwnerEmail    string `json:"owner_email"`
+		OwnerPassword string `json:"owner_password"`
+		OwnerName     string `json:"owner_name"`
+	}
+	if err := c.Bind().Body(&body); err != nil || body.Org == "" || body.OwnerEmail == "" || body.OwnerPassword == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "org, owner_email and owner_password are required"})
+	}
+	_, owner, err := s.store.CreateOrgWithOwner(c.Context(), body.Org, body.OwnerEmail, body.OwnerPassword, body.OwnerName)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(fiber.StatusCreated).JSON(owner)
 }
 
 func (s *Server) adminListProjects(c fiber.Ctx) error {
