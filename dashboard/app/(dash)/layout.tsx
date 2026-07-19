@@ -25,7 +25,10 @@ export default async function DashLayout({ children }: { children: React.ReactNo
     () => ({ enabled: false, status: "active" }) as LicenseState,
   );
   if (license.status === "locked") {
-    return <LicenseLock state={license} canApply={me.role === "admin" || me.role === "owner"} />;
+    // A superadmin can actually fix this — send them straight to the Vendor
+    // Console's License page instead of the informational tenant lock screen.
+    if (me.is_superadmin) redirect("/license");
+    return <LicenseLock state={license} />;
   }
 
   const { count: openLeaks } = await coreFetch<{ count: number }>("/admin/api/leaks/count?status=open").catch(
@@ -42,11 +45,6 @@ export default async function DashLayout({ children }: { children: React.ReactNo
         <a className="navlink" href="/leaks">
           Fugas{openLeaks > 0 && <span className="badge danger" style={{ marginLeft: 6 }}>{openLeaks}</span>}
         </a>
-        {me.is_superadmin && (
-          <a className="navlink" href="/platform">
-            Platform <span className="badge">superadmin</span>
-          </a>
-        )}
       </aside>
       <main className="main">
         <div className="topbar">
@@ -54,6 +52,11 @@ export default async function DashLayout({ children }: { children: React.ReactNo
             <strong>{me.org}</strong> <span className="muted">· {me.role}</span>
           </span>
           <span>
+            {me.is_superadmin && (
+              <a href="/companies" style={{ marginRight: 14 }}>
+                Vendor Console →
+              </a>
+            )}
             {me.email}{" "}
             <form action={logout} style={{ display: "inline" }}>
               <button type="submit" className="secondary" style={{ marginLeft: 10, padding: "4px 10px" }}>

@@ -1,12 +1,9 @@
-"use client";
-
-import { useActionState } from "react";
-import { applyLicense } from "./license-actions";
 import type { LicenseState } from "@/lib/types";
 
-export default function LicenseLock({ state, canApply }: { state: LicenseState; canApply: boolean }) {
-  const [formState, formAction, pending] = useActionState(applyLicense, {});
-
+// Shown to regular tenant users when the instance is locked. Superadmins
+// never see this — DashLayout redirects them straight to /license (Vendor
+// Console) instead, since they're the ones who can actually fix it.
+export default function LicenseLock({ state }: { state: LicenseState }) {
   return (
     <div className="shell" style={{ gridTemplateColumns: "1fr" }}>
       <main className="main">
@@ -17,24 +14,7 @@ export default function LicenseLock({ state, canApply }: { state: LicenseState; 
             disabled until a valid license is applied.
           </p>
           {state.org && <p className="muted">Org: {state.org} · Plan: {state.plan}</p>}
-          {canApply ? (
-            <form action={formAction}>
-              <textarea
-                name="license"
-                placeholder="Paste the signed license JSON here"
-                rows={8}
-                className="mono"
-                style={{ width: "100%", marginTop: 12 }}
-                required
-              />
-              <button type="submit" disabled={pending} style={{ marginTop: 8 }}>
-                {pending ? "Applying…" : "Apply license"}
-              </button>
-              {formState.error && <p className="error">{formState.error}</p>}
-            </form>
-          ) : (
-            <p className="muted">Ask an org admin to apply a new license to unlock this instance.</p>
-          )}
+          <p className="muted">Contact your platform administrator to apply a new license.</p>
         </div>
       </main>
     </div>

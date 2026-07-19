@@ -1,13 +1,28 @@
-import { coreFetch } from "@/lib/api";
+import { coreFetch, ApiError } from "@/lib/api";
 import type { PlatformOrgSummary } from "@/lib/types";
 import CreateOrgForm from "./create-org-form";
 
-export default async function PlatformPage() {
-  const { orgs } = await coreFetch<{ orgs: PlatformOrgSummary[] }>("/admin/api/platform/orgs");
+export default async function CompaniesPage() {
+  let orgs: PlatformOrgSummary[];
+  try {
+    ({ orgs } = await coreFetch<{ orgs: PlatformOrgSummary[] }>("/admin/api/platform/orgs"));
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 423) {
+      return (
+        <div>
+          <h1>Companies</h1>
+          <p className="error">
+            Instance is locked, so this list is unavailable. <a href="/license">Go to License</a> to fix it first.
+          </p>
+        </div>
+      );
+    }
+    throw e;
+  }
 
   return (
     <div>
-      <h1>Platform</h1>
+      <h1>Companies</h1>
       <p className="muted">Cross-org view — every company running on this instance.</p>
 
       <div className="card">

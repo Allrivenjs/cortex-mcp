@@ -20,7 +20,7 @@ export async function createOrg(
       method: "POST",
       body: JSON.stringify({ org, owner_email: ownerEmail, owner_password: ownerPassword, owner_name: ownerName }),
     });
-    revalidatePath("/platform");
+    revalidatePath("/companies");
     return { created: `Org "${org}" created — owner login: ${owner.email}` };
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Failed to create org." };

@@ -49,7 +49,10 @@ func (s *Server) AdminRoutes(app *fiber.App) {
 	// License status/apply must stay reachable while locked — otherwise an
 	// admin who's just been locked out has no way to unlock the instance.
 	authed.Get("/license", s.adminGetLicense)
-	authed.Post("/license", s.requireUserRole(store.UserAdmin), s.adminApplyLicense)
+	// license_state is GLOBAL to the instance, not per-org — applying a new
+	// license must stay superadmin-only, or any tenant's org-admin could
+	// unlock/relock the whole instance for every other tenant.
+	authed.Post("/license", s.requireSuperadmin, s.adminApplyLicense)
 
 	// Everything else requires the instance to be unlocked.
 	auth := authed.Group("", s.lockGate)
