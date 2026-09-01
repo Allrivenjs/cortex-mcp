@@ -169,3 +169,9 @@ CORTEX_TEST_DSN="postgres://cortex:cortex@127.0.0.1:5433/cortex?sslmode=disable"
   go test ./core/internal/store -run TestStore -v
 ```
 
+
+## License
+
+Not open source. Personal use is free; operational or enterprise use, and any
+modification or redistribution, require prior written permission from the
+author. See [LICENSE](LICENSE). Requests: jaimeruizxdd2@gmail.com
